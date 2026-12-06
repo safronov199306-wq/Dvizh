@@ -5582,15 +5582,17 @@ function clearCurrentHistory() {
             const src = timers.find(x => x.id === id);
             if (!src) return;
             if (!(src.session.startTime || src.isFixedPayment)) { alert('На этом устройстве нет активной аренды.'); return; }
-            const group = getGroupForId(id);
-            // Свободные устройства (не в аренде) той же категории: тарифы и кнопки у них одинаковые
-            const free = timers.filter(t => t.id !== id && getGroupForId(t.id) === group && isTimerFree(t)).sort((x, y) => x.id - y.id);
+            // Свободные устройства (не в аренде) из ЛЮБЫХ групп; карты безлимита - не устройства для переноса
+            const escH = x => String(x == null ? '' : x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const free = timers.filter(t => t.id !== id && !t.isUnlimitedCard && isTimerFree(t)).sort((x, y) => x.id - y.id);
             swapSourceId = id; swapTargetId = null;
             document.getElementById('swapLabel').textContent = free.length
-                ? `Таймер ${id} → выберите свободное устройство (${group.name}):`
-                : `Таймер ${id}: в категории «${group.name}» нет свободных устройств.`;
-            document.getElementById('swapGrid').innerHTML = free.map(t =>
-                `<button type="button" class="swap-item" data-id="${t.id}" onclick="selectSwapTarget(${t.id})">№ ${t.id}<small>свободен</small></button>`).join('');
+                ? `Таймер ${id} → выберите свободное устройство:`
+                : `Таймер ${id}: нет свободных устройств.`;
+            document.getElementById('swapGrid').innerHTML = free.map(t => {
+                const g = getGroupForId(t.id);
+                return `<button type="button" class="swap-item" data-id="${t.id}" onclick="selectSwapTarget(${t.id})">№ ${t.id}<small>${escH(g && g.name ? g.name : 'свободен')}</small></button>`;
+            }).join('');
             document.getElementById('swapConfirmBtn').disabled = true;
             document.getElementById('swapModal').classList.add('modal-visible');
         }
@@ -5615,7 +5617,7 @@ function clearCurrentHistory() {
 
         function swapDevice(fromId, toId) {
             const A = timers.find(x => x.id === fromId), B = timers.find(x => x.id === toId);
-            if (!A || !B || A === B || !(A.session.startTime || A.isFixedPayment) || !isTimerFree(B)) return false;
+            if (!A || !B || A === B || B.isUnlimitedCard || A.isUnlimitedCard || !(A.session.startTime || A.isFixedPayment) || !isTimerFree(B)) return false;
             const now = Date.now();
             const sid = A.session.sessionId;
             const swapClock = getClockTime();
@@ -7356,13 +7358,14 @@ function restoreAllChecks() {
         if (pill) return;
         pill = document.createElement('div');
         pill.id = 'syncPill';
-        pill.style.cssText = 'position:fixed;left:8px;top:8px;z-index:900;padding:2px 9px;border-radius:999px;font:700 12px/1.5 Segoe UI,Roboto,Arial,sans-serif;color:#fff;opacity:.92;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.3);white-space:nowrap;';
+        pill.style.cssText = 'position:absolute;left:8px;top:8px;z-index:900;padding:2px 9px;border-radius:999px;font:700 12px/1.5 Segoe UI,Roboto,Arial,sans-serif;color:#fff;opacity:.92;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.3);white-space:nowrap;';
         pill.onclick = () => { if (S.on) { S.lastRaw = {}; reconAllActive(true); } else if (typeof openSettings === 'function') openSettings(); };
         document.body.appendChild(pill);
         window.addEventListener('resize', () => setStatus(S.status, S.errMsg));
         window.addEventListener('orientationchange', () => setTimeout(placePill, 200));
         window.addEventListener('load', placePill);
         setTimeout(placePill, 300);
+        setInterval(placePill, 1000);
     }
     // Индикатор «приколот» к левой части кнопки выбора раздела и не двигается при прокрутке
     function placePill() {
@@ -7371,8 +7374,14 @@ function restoreAllChecks() {
         if (!b) { pill.style.top = '8px'; pill.style.left = '8px'; return; }
         const r = b.getBoundingClientRect();
         const h = pill.offsetHeight || 22;
-        pill.style.top = Math.max(2, Math.round(r.top + window.scrollY + (r.height - h) / 2)) + 'px';
-        pill.style.left = Math.round(r.left + window.scrollX + 10) + 'px';
+        // координаты считаем от того элемента, внутри которого лежит индикатор (страница прокручивается вместе с ним)
+        const op = pill.offsetParent;
+        let ox = -window.scrollX, oy = -window.scrollY;
+        if (op && op !== document.documentElement && !(op === document.body && getComputedStyle(op).position === 'static')) {
+            const pr = op.getBoundingClientRect(); ox = pr.left - op.scrollLeft; oy = pr.top - op.scrollTop;
+        }
+        pill.style.top = Math.max(2, Math.round(r.top - oy + (r.height - h) / 2)) + 'px';
+        pill.style.left = Math.round(r.left - ox + 10) + 'px';
     }
     function setStatus(st, msg) {
         S.status = st; S.errMsg = msg || '';
@@ -7552,6 +7561,25 @@ function restoreAllChecks() {
         persistRev(ws);
     }
 
+    // Настройки изменили на другом устройстве: применяем сами, без вопросов.
+    // Если открыто окно настроек, ждём, пока его закроют, чтобы не потерять то, что человек вводит.
+    let autoReloadT = null;
+    function autoReloadForSettings() {
+        if (autoReloadT) return;
+        const RK = 'app_sync_autoreload_ts';
+        const attempt = () => {
+            const m = document.getElementById('settingsModal');
+            if (m && m.classList.contains('modal-visible')) { autoReloadT = setTimeout(attempt, 1500); return; }
+            autoReloadT = null;
+            let last = 0; try { last = +sessionStorage.getItem(RK) || 0; } catch (e) {}
+            if (Date.now() - last < 8000) return;   // защита от зацикливания перезагрузок
+            try { sessionStorage.setItem(RK, String(Date.now())); } catch (e) {}
+            try { saveTimerState(true); } catch (e) {}
+            location.reload();
+        };
+        autoReloadT = setTimeout(attempt, 400);
+    }
+
     function doRefresh(needs) {
         if (!needs.size) return;
         S.applying = true;
@@ -7561,7 +7589,7 @@ function restoreAllChecks() {
             if (needs.has('stats')) { try { updateTotalDisplay(); } catch (e) {} }
             if (needs.has('ws')) { try { updateWorkspaceBar(); } catch (e) {} }
         } finally { S.applying = false; }
-        if (needs.has('settings')) banner('Настройки изменены на другом устройстве', 'Обновить', () => location.reload());
+        if (needs.has('settings')) autoReloadForSettings();
         scheduleFlush(250);
     }
 
@@ -8572,6 +8600,9 @@ function restoreAllChecks() {
     }
     const wsList = () => { const l = rec('_global', 'workspaces', 'list'); return (l && Array.isArray(l.list)) ? l.list : []; };
     const cfg = () => rec('_global', 'clientcfg', 'main') || { kits: [], bg: {}, nameSize: 18, nameColor: '#1f2937', nameBg: '#ffffff' };
+    // «В аренде»: таймер идёт, на паузе или сессия начата и ещё не сброшена; безлимитная карта - когда есть активные аренды
+    const inRent = tr => !!tr && (tr.unl ? (+tr.busy || 0) > 0 : !!(tr.run || tr.paused || tr.started));
+    const hasFilter = ws => (ST.filter.sel[ws] || []).length > 0;
     const cleanName = n => String(n || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
     function devices(ws) {
         const cs = rec(ws, 'cs', 'main'); const out = [], seen = new Set();
@@ -8665,7 +8696,7 @@ function restoreAllChecks() {
                 <div class="cv-kits" id="cvKits"></div>
                 <div class="cv-chips" id="cvChips"></div>
                 <div class="cv-search" id="cvSearch"></div>
-                <button class="cv-btn cv-clear" id="cvClear">Очистить фильтр</button>
+                <button class="cv-btn cv-clear" id="cvClear">Сбросить фильтр (показать все)</button>
                 <div class="cv-cards" id="cvCards"></div>
             </div>
             <div class="cv-off" id="cvOff" style="display:none">Нет связи, пытаюсь восстановить…</div>
@@ -8705,7 +8736,7 @@ function restoreAllChecks() {
             elCards.innerHTML = `<div class="cv-empty">${CONN ? 'Загрузка данных…<br><small>Если долго ничего нет, данные ещё не опубликованы.</small>' : 'Ссылка для клиента неверная. Отсканируйте QR-код ещё раз.'}</div>`;
             return;
         }
-        elSearch.style.display = ''; root.querySelector('#cvClear').style.display = '';
+        elSearch.style.display = '';
         // раздел
         if (!ST.filter.ws || !list.some(w => w.id === ST.filter.ws)) {
             if (list.length === 1) { ST.filter.ws = list[0].id; saveFilter(); }
@@ -8716,7 +8747,8 @@ function restoreAllChecks() {
         elChips.querySelectorAll('.cv-chip').forEach(b => b.onclick = () => { ST.filter.ws = b.dataset.ws; saveFilter(); render(); });
         // поиск
         const total = list.reduce((s, w) => s + (ST.filter.sel[w.id] || []).length, 0);
-        elSearch.innerHTML = `🔍 <span>${total ? `Выбрано устройств: <b>${total}</b>. Нажмите, чтобы изменить` : 'Найти и выбрать устройства…'}</span>`;
+        elSearch.innerHTML = `🔍 <span>${total ? `Фильтр: выбрано устройств <b>${total}</b>. Нажмите, чтобы изменить` : 'Показаны все устройства в аренде. Нажмите, чтобы выбрать конкретные'}</span>`;
+        root.querySelector('#cvClear').style.display = total ? '' : 'none';
         renderCards(c, list);
         tick();
     }
@@ -8724,12 +8756,20 @@ function restoreAllChecks() {
     function renderCards(c, list) {
         const size = Math.max(12, Math.min(60, +c.nameSize || 18));
         const cards = [];
+        let anyFilter = false;
         list.forEach(w => {
+            const filtered = hasFilter(w.id);
+            if (filtered) anyFilter = true;
+            if (!filtered && w.id !== ST.filter.ws) return;   // без фильтра показываем все устройства выбранного раздела
             const sel = new Set((ST.filter.sel[w.id] || []).map(String));
-            devices(w.id).forEach(d => { if (sel.has(String(d.id))) cards.push({ d, w }); });
+            devices(w.id).forEach(d => {
+                if (filtered && !sel.has(String(d.id))) return;
+                if (!inRent(rec(w.id, 'timers', String(d.id)))) return;   // клиент видит только устройства в аренде
+                cards.push({ d, w });
+            });
         });
         const multi = new Set(cards.map(x => x.w.id)).size > 1;
-        if (!cards.length) { elCards.innerHTML = '<div class="cv-empty">Выберите устройства, за которыми хотите следить: нажмите на строку поиска выше.</div>'; return; }
+        if (!cards.length) { elCards.innerHTML = `<div class="cv-empty">${anyFilter ? 'Выбранные устройства сейчас не в аренде.' : 'Сейчас нет устройств в аренде.'}</div>`; return; }
         elCards.style.setProperty('--cvw', Math.max(260, size * 9) + 'px');
         elCards.innerHTML = cards.map(({ d, w }) => `
             <div class="cv-card" data-ws="${esc(w.id)}" data-id="${esc(d.id)}">
@@ -8785,7 +8825,7 @@ function restoreAllChecks() {
         ST.picker = new Set((ST.filter.sel[ws] || []).map(String));
         const wname = (wsList().find(w => w.id === ws) || {}).name || '';
         modal().innerHTML = `<div class="cv-modal" data-k="pick"><div class="cv-box">
-            <h3>Устройства: ${esc(wname)}</h3>
+            <h3>Устройства: ${esc(wname)}</h3><div style=\"padding:0 16px 8px;color:#475569;font-size:.95rem\">Отметьте нужные устройства и нажмите «Сохранить». Если ничего не отмечено, будут показаны все.</div>
             <input class="cv-in" id="cvQ" type="text" placeholder="Поиск по названию или номеру" autocomplete="off">
             <div class="cv-list" id="cvList"></div>
             <div class="cv-foot"><button class="cv-btn" style="background:#e2e8f0;color:#334155" id="cvCancel">Отмена</button><button class="cv-btn" style="background:#2563eb;color:#fff" id="cvSave">Сохранить</button></div></div></div>`;
@@ -8806,7 +8846,7 @@ function restoreAllChecks() {
         };
     }
     function confirmClear() {
-        modal().innerHTML = `<div class="cv-modal" data-k="clr"><div class="cv-box"><h3>Вы уверены?</h3><div style="padding:0 16px 8px;color:#475569;font-size:1.05rem">Будут очищены выбранные устройства во всех разделах.</div>
+        modal().innerHTML = `<div class="cv-modal" data-k="clr"><div class="cv-box"><h3>Вы уверены?</h3><div style="padding:0 16px 8px;color:#475569;font-size:1.05rem">Фильтр будет сброшен во всех разделах, снова будут показаны все устройства в аренде.</div>
             <div class="cv-foot"><button class="cv-btn" style="background:#e2e8f0;color:#334155" id="cvNo">Нет</button><button class="cv-btn" style="background:#dc2626;color:#fff" id="cvYes">Да</button></div></div></div>`;
         modal().querySelector('#cvNo').onclick = closeModal;
         modal().querySelector('#cvYes').onclick = () => { ST.filter.sel = {}; saveFilter(); closeModal(); render(); };
