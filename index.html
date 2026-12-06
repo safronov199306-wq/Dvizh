@@ -2800,6 +2800,7 @@
                 if (buttonElement && buttonElement.hasAttribute('data-original-label')) {
                     buttonElement.textContent = buttonElement.getAttribute('data-original-label');
                     buttonElement.style.opacity = 1.0;
+                    buttonElement.style.minWidth = ''; buttonElement.style.minHeight = '';
                 }
             } else {
                 // First click
@@ -2810,6 +2811,8 @@
                     if (!buttonElement.hasAttribute('data-original-label')) {
                         buttonElement.setAttribute('data-original-label', buttonElement.textContent);
                     }
+                    buttonElement.style.minWidth = buttonElement.offsetWidth + 'px';
+                    buttonElement.style.minHeight = buttonElement.offsetHeight + 'px';
                     buttonElement.textContent = buttonElement.getAttribute('data-dbl-label') || 'ДВАЖДЫ';
                     buttonElement.style.opacity = 0.6;
                     
@@ -2818,6 +2821,7 @@
                         if (lastClick[key] === now) {
                             buttonElement.textContent = buttonElement.getAttribute('data-original-label');
                             buttonElement.style.opacity = 1.0;
+                            buttonElement.style.minWidth = ''; buttonElement.style.minHeight = '';
                             lastClick[key] = 0; // Timeout, reset
                         }
                     }, DOUBLE_CLICK_DELAY);
@@ -4090,6 +4094,22 @@
                             </div>
 
                             <div class="switch-row">
+                                <span class="full-label" style="font-weight: 700; color: #10b981;">Кнопка «Старт / Продолжить»: Требуется двойной клик</span>
+                                <label class="switch">
+                                    <input type="checkbox" id="g-${idx}-play-dblclick" ${g.playDoubleClickRequired ? 'checked' : ''}>
+                                    <span class="slider double-click-slider"></span>
+                                </label>
+                            </div>
+
+                            <div class="switch-row">
+                                <span class="full-label" style="font-weight: 700; color: #10b981;">Кнопка «Пауза»: Требуется двойной клик</span>
+                                <label class="switch">
+                                    <input type="checkbox" id="g-${idx}-pause-dblclick" ${g.pauseDoubleClickRequired ? 'checked' : ''}>
+                                    <span class="slider double-click-slider"></span>
+                                </label>
+                            </div>
+
+                            <div class="switch-row">
                                 <span class="full-label" style="font-weight: 700; color: #10b981;">Кнопка «⇄» (замена устройства): Требуется двойной клик</span>
                                 <label class="switch">
                                     <input type="checkbox" id="g-${idx}-swap-dblclick" ${g.swapDoubleClickRequired !== false ? 'checked' : ''}>
@@ -4144,6 +4164,7 @@
             // ---- Сборка по категориям ----
             const html =
                 settingsCategoryHtml('sync', '☁ Синхронизация устройств', 'ссылка на базу Firebase, код комнаты и правила: все устройства работают как одно целое', syncSettingsHtml()) +
+                settingsCategoryHtml('devlog', '📜 История устройств', 'кто и когда заходил, действия, время в сети, фильтры', devlogSettingsHtml()) +
                 settingsCategoryHtml('workspaces', '🗂 Разделы программы', 'названия разделов (например «Снегокаты» и «Плюшки»), у каждого свои настройки и статистика', workspacesSettingsHtml()) +
                 settingsCategoryHtml('transfer', '💾 Перенос настроек', 'выгрузить все настройки в файл и загрузить их на другом устройстве', transferSettingsHtml()) +
                 settingsCategoryHtml('screen', '🖥 Главный экран', 'что показывать на экране: часы и дата, ползунок масштаба, кнопки паузы и сводки', blkScreen) +
@@ -4309,6 +4330,10 @@
                 if (freeDblEl) g.freeTimeDoubleClickRequired = freeDblEl.checked;
                 const swapDblEl = document.getElementById(`g-${idx}-swap-dblclick`);
                 if (swapDblEl) g.swapDoubleClickRequired = swapDblEl.checked;
+                const playDblEl = document.getElementById(`g-${idx}-play-dblclick`);
+                if (playDblEl) g.playDoubleClickRequired = playDblEl.checked;
+                const pauseDblEl = document.getElementById(`g-${idx}-pause-dblclick`);
+                if (pauseDblEl) g.pauseDoubleClickRequired = pauseDblEl.checked;
                 
                 // Read Reset Report Config
                 const defaultRRC = DEFAULT_SETTINGS.groups[0].resetReportConfig;
@@ -5725,6 +5750,33 @@ function clearCurrentHistory() {
             else startTimer(id);
         }
 
+        // Старт/Пауза с необязательным двойным нажатием (настраивается в группе)
+        function toggleStartPauseGuarded(id, needPlay, needPause, el) {
+            const mode = (el && el.dataset.mode) || 'play';
+            const need = mode === 'pause' ? needPause : needPlay;
+            if (!need || !el) { toggleStartPause(id); return; }
+            const key = 'toggle-' + id + '-' + mode;
+            const now = Date.now();
+            const restore = () => {
+                if (el.dataset.dblOrig !== undefined && el.dataset.mode === mode) { el.innerHTML = el.dataset.dblOrig; }
+                delete el.dataset.dblOrig;
+                el.style.opacity = 1.0;
+                el.style.minWidth = ''; el.style.minHeight = '';
+            };
+            if (now - (lastClick[key] || 0) < DOUBLE_CLICK_DELAY) {
+                lastClick[key] = 0;
+                restore();
+                toggleStartPause(id);
+                return;
+            }
+            lastClick[key] = now;
+            if (el.dataset.dblOrig === undefined) el.dataset.dblOrig = el.innerHTML;
+            el.style.minWidth = el.offsetWidth + 'px'; el.style.minHeight = el.offsetHeight + 'px';
+            el.textContent = '2×';
+            el.style.opacity = 0.6;
+            setTimeout(() => { if (lastClick[key] === now) { lastClick[key] = 0; restore(); } }, DOUBLE_CLICK_DELAY);
+        }
+
         function syncToggleButton(timer) {
             const btn = timer.elements.toggleBtn;
             if (!btn) return;
@@ -5964,7 +6016,7 @@ function clearCurrentHistory() {
             const visibleServicesCount = group.additionalServiceButtons.filter(btn => btn.isVisible !== false).length;
             const servicesInline = !fixedExtensionBtnsHtml && visibleServicesCount > 0 && visibleServicesCount <= 2;
             const controlButtons = [
-                `<button id="toggle-${i}" data-mode="play" onclick="toggleStartPause(${i})" class="timer-button control-btn btn-play btn-toggle flex-1" title="Старт">${ICON_PLAY}</button>`,
+                `<button id="toggle-${i}" data-mode="play" onclick="toggleStartPauseGuarded(${i}, ${group.playDoubleClickRequired ? 'true' : 'false'}, ${group.pauseDoubleClickRequired ? 'true' : 'false'}, this)" class="timer-button control-btn btn-play btn-toggle flex-1" title="Старт">${ICON_PLAY}</button>`,
                 `<button onclick="handleDoubleTap(${i}, 'free', () => openFreeTimeModal(${i}), ${group.freeTimeDoubleClickRequired ? 'true' : 'false'}, this)" data-dbl-label="2×" class="timer-button control-btn btn-free" title="Изменить время: добавить бесплатно (+) или убавить (−)">+</button>`,
                 `<button id="swap-${i}" style="display: none;" onclick="handleDoubleTap(${i}, 'swap', () => openSwapModal(${i}), ${group.swapDoubleClickRequired === false ? 'false' : 'true'}, this)" data-dbl-label="2×" class="timer-button control-btn btn-swap" title="Заменить устройство (перенести аренду на свободное)">⇄</button>`,
                 extendBtnsHtml,
@@ -7215,23 +7267,38 @@ function restoreAllChecks() {
         if (pill) return;
         pill = document.createElement('div');
         pill.id = 'syncPill';
-        pill.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99999;padding:3px 9px;border-radius:999px;font:600 12px/1.4 Segoe UI,Roboto,Arial,sans-serif;color:#fff;opacity:.85;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.3);';
+        pill.style.cssText = 'position:fixed;left:8px;top:8px;z-index:900;padding:2px 9px;border-radius:999px;font:700 12px/1.5 Segoe UI,Roboto,Arial,sans-serif;color:#fff;opacity:.92;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.3);white-space:nowrap;';
         pill.onclick = () => { if (S.on) { S.lastRaw = {}; reconAllActive(true); } else if (typeof openSettings === 'function') openSettings(); };
         document.body.appendChild(pill);
+        window.addEventListener('resize', () => setStatus(S.status, S.errMsg));
+        window.addEventListener('orientationchange', () => setTimeout(placePill, 200));
+        window.addEventListener('load', placePill);
+        setTimeout(placePill, 300);
+    }
+    // Индикатор «приколот» к левой части кнопки выбора раздела и не двигается при прокрутке
+    function placePill() {
+        if (!pill) return;
+        const b = document.getElementById('workspaceBar');
+        if (!b) { pill.style.top = '8px'; pill.style.left = '8px'; return; }
+        const r = b.getBoundingClientRect();
+        const h = pill.offsetHeight || 22;
+        pill.style.top = Math.max(2, Math.round(r.top + window.scrollY + (r.height - h) / 2)) + 'px';
+        pill.style.left = Math.round(r.left + window.scrollX + 10) + 'px';
     }
     function setStatus(st, msg) {
         S.status = st; S.errMsg = msg || '';
         if (!cfg.on) { if (pill) pill.style.display = 'none'; return; }
         ensurePill(); pill.style.display = '';
         const map = {
-            online: ['#16a34a', '☁ Синхр. включена'],
-            sync: ['#2563eb', '☁ Синхронизация…'],
-            offline: ['#d97706', '☁ Нет связи (данные сохранены здесь)'],
-            error: ['#dc2626', '☁ Ошибка: ' + (msg || '')],
-            off: ['#6b7280', '☁ Выключено']
+            online: ['#16a34a', '☁ Онлайн', 'Синхронизация включена'],
+            sync: ['#2563eb', '☁ Синхр…', 'Идёт синхронизация'],
+            offline: ['#d97706', '☁ Нет связи', 'Нет связи, данные сохранены на этом устройстве и отправятся сами'],
+            error: ['#dc2626', '☁ Ошибка', 'Ошибка синхронизации: ' + (msg || '')],
+            off: ['#6b7280', '☁ Выкл', 'Синхронизация выключена']
         };
         const m = map[st] || map.off;
-        pill.style.background = m[0]; pill.textContent = m[1];
+        pill.style.background = m[0]; pill.textContent = (window.innerWidth < 520) ? '☁' : m[1]; pill.title = m[2] + ' (нажмите, чтобы пересверить)';
+        placePill();
     }
     function banner(text, btnText, fn) {
         let b = document.getElementById('syncBanner');
@@ -7479,6 +7546,10 @@ function restoreAllChecks() {
         __ls.set.call(localStorage, CFG_KEY, JSON.stringify(cur));
         cfg = cur;
     }
+    window.syncIdentity = function () {
+        const c = loadCfg(); const on = !!(c.on && c.url && c.room);
+        return { on, url: on ? normUrl(c.url) : '', room: c.room || '', dev: c.dev };
+    };
     window.syncCfgOn = function () { const c = loadCfg(); return !!(c.on && c.url && c.room); };
     window.syncGetConfig = function () { const c = loadCfg(); return (c.on && validCfg(c)) ? { url: c.url, room: c.room } : null; };
     window.syncApplyConfig = function (c) { if (validCfg(c)) applyCfg(c); };
@@ -7489,7 +7560,7 @@ function restoreAllChecks() {
     };
     window.syncCopyLink = function () {
         if (!window.syncGetConfig()) { alert('Сначала включите и сохраните подключение к базе.'); return; }
-        if (location.protocol === 'file:') { alert('Ссылка работает только когда программа открыта по адресу из интернета (GitHub Pages, Netlify и т.п.). Сейчас она открыта как файл: используйте файл настроек (Перенос настроек).'); return; }
+        if (location.protocol !== 'http:' && location.protocol !== 'https:') { alert('Ссылка работает только когда программа открыта по адресу из интернета (GitHub Pages, Netlify и т.п.). Сейчас она открыта как файл на устройстве: откройте сайт (например, на GitHub Pages) и создайте ссылку там, либо используйте файл настроек (Перенос настроек).'); return; }
         const link = window.syncBuildLink();
         const done = () => alert('Ссылка скопирована. Откройте её на другом устройстве, и оно подключится к базе. Ссылка содержит код комнаты: никому её не показывайте и не выкладывайте в открытый доступ.');
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done).catch(() => { prompt('Скопируйте ссылку:', link); });
@@ -7551,8 +7622,8 @@ function restoreAllChecks() {
             <input type="text" id="sync-url" class="settings-input" placeholder="https://имя-проекта-default-rtdb.europe-west1.firebasedatabase.app" value="${esc(c.url || '')}" autocapitalize="off" autocomplete="off">
             <label class="settings-label">Код комнаты (латиница/цифры, лучше 8+ знаков; одинаковый на всех устройствах):</label>
             <input type="text" id="sync-room" class="settings-input" placeholder="например: club-7f3k9x2m" value="${esc(c.room || '')}" autocapitalize="off" autocomplete="off">
-            <label class="settings-label">Имя этого устройства (необязательно):</label>
-            <input type="text" id="sync-name" class="settings-input" placeholder="Касса / Планшет" value="${esc(c.name || '')}">
+            <label class="settings-label">Имя этого устройства (обязательное, видно в «Истории устройств»):</label>
+            <input type="text" id="sync-name" class="settings-input" placeholder="Касса / Планшет" value="${esc(window.getDeviceName ? window.getDeviceName() : (c.name || ''))}">
             <button class="settings-action-btn" style="background-color:#2563eb;color:white;" onclick="syncSaveConfig()">💾 Сохранить и подключить</button>
             <button class="settings-action-btn" style="background-color:#059669;color:white;" onclick="syncTest()">🔌 Проверить связь с базой</button>
             <button class="settings-action-btn" style="background-color:#0891b2;color:white;" onclick="syncCopyLink()">🔗 Скопировать ссылку для подключения другого устройства</button>
@@ -7575,6 +7646,7 @@ function restoreAllChecks() {
         if (on && (!url || !room)) { alert('Укажите ссылку на базу и код комнаты (латиница, цифры, - и _).'); return; }
         const c = loadCfg();
         c.on = on; c.url = url; c.room = room; c.name = document.getElementById('sync-name').value.trim();
+        if (c.name.length >= 2 && window.setDeviceName) window.setDeviceName(c.name);
         __ls.set.call(localStorage, CFG_KEY, JSON.stringify(c));
         alert(on ? 'Подключение сохранено. Страница перезагрузится и начнёт синхронизацию.' : 'Синхронизация выключена. Страница перезагрузится.');
         location.reload();
@@ -7604,6 +7676,383 @@ function restoreAllChecks() {
     window.__syncDebug = S;
 
     document.addEventListener('DOMContentLoaded', () => { try { start(); } catch (e) { console.error('sync start', e); setStatus('error', 'запуск'); } });
+})();
+
+    </script>
+    <script id="devlog">
+/* =====================================================================
+   📜 ИСТОРИЯ УСТРОЙСТВ + ОБЯЗАТЕЛЬНОЕ ИМЯ УСТРОЙСТВА
+   - без имени устройства программа закрыта окном ввода имени (пароль не нужен);
+   - журнал: вход/время в сети (сессии) и действия (старт, пауза, сброс, смены и т.д.);
+   - журнал хранится на устройстве и (если включена синхронизация) отправляется в облако
+     в отдельную ветку _log, поэтому в «Истории» видны все устройства;
+   - читается из облака только по запросу (кнопка «Показать»), основной поток данных не нагружает.
+   ===================================================================== */
+(function () {
+    'use strict';
+
+    const LOGKEY = 'app_devlog_v1', NAMEKEY = 'app_device_name_v1';
+    const RETENTION_MS = 60 * 86400000, MAX_LOCAL = 4000, HB_MS = 60000, ONLINE_MS = 150000;
+    const rawGet = k => __ls.get.call(localStorage, k);
+    const rawSet = (k, v) => __ls.set.call(localStorage, k, v);
+    const pad = n => String(n).padStart(13, '0');
+    const enc = encodeURIComponent;
+    const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const ident = () => (window.syncIdentity ? window.syncIdentity() : { on: false, url: '', room: '', dev: 'local' });
+
+    // ---------- Имя устройства ----------
+    window.getDeviceName = () => (rawGet(NAMEKEY) || '').trim();
+    window.setDeviceName = function (n) {
+        n = String(n || '').trim().slice(0, 30);
+        if (!n) return false;
+        const old = window.getDeviceName();
+        rawSet(NAMEKEY, n);
+        if (cur) { cur.name = n; touch(cur); persist(); schedulePush(); }
+        if (old && old !== n) window.devlogEvent('name', 'Имя устройства изменено: «' + old + '» → «' + n + '»');
+        return true;
+    };
+
+    // ---------- Локальное хранилище журнала ----------
+    let LOG = [];
+    try { LOG = JSON.parse(rawGet(LOGKEY) || '[]'); if (!Array.isArray(LOG)) LOG = []; } catch (e) { LOG = []; }
+    let cur = null, seq = 0, persistT = null, pushT = null, pushing = false;
+
+    function prune() {
+        const cutoff = Date.now() - RETENTION_MS;
+        LOG = LOG.filter(e => (e.ts || e.start || 0) >= cutoff || e._n);
+        if (LOG.length > MAX_LOCAL) LOG = LOG.slice(LOG.length - MAX_LOCAL);
+    }
+    function persist(now) {
+        const run = () => { persistT = null; prune(); try { rawSet(LOGKEY, JSON.stringify(LOG)); } catch (e) { LOG = LOG.slice(-500); try { rawSet(LOGKEY, JSON.stringify(LOG)); } catch (e2) {} } };
+        if (now) { clearTimeout(persistT); run(); return; }
+        if (!persistT) persistT = setTimeout(run, 300);
+    }
+    const touch = e => { e._n = 1; e._v = (e._v || 0) + 1; };
+    const wsName = () => { try { const w = workspaces.list.find(x => x.id === workspaces.active); return w ? w.name : ''; } catch (e) { return ''; } };
+    const newKey = (ts, suffix) => pad(ts) + '_' + ident().dev + '_' + suffix;
+
+    window.devlogEvent = function (type, text) {
+        const name = window.getDeviceName();
+        if (!name) return;
+        const ts = Date.now();
+        const e = { key: newKey(ts, (++seq).toString(36) + Math.random().toString(36).slice(2, 5)), k: 'e', ts, dev: ident().dev, name, ws: wsName(), t: type, x: String(text).slice(0, 300), _r: 0 };
+        touch(e); LOG.push(e); persist(); schedulePush();
+    };
+    function startSession() {
+        const name = window.getDeviceName();
+        if (!name) return;
+        const ts = Date.now();
+        cur = { key: newKey(ts, 's'), k: 's', start: ts, last: ts, end: 0, dev: ident().dev, name, ws: wsName(), _r: 0 };
+        touch(cur); LOG.push(cur); persist(); schedulePush();
+    }
+    function heartbeat(end) {
+        if (!cur) return;
+        cur.last = Date.now(); if (end) cur.end = 1; cur.ws = wsName();
+        touch(cur); persist(end); schedulePush(end);
+    }
+
+    // ---------- Отправка в облако ----------
+    const strip = e => { const o = {}; Object.keys(e).forEach(k => { if (k[0] !== '_' && k !== 'key') o[k] = e[k]; }); return o; };
+    const recUrl = (id, key) => `${id.url}/rooms/${enc(id.room)}/_log/records/activity/${enc(key)}.json`;
+    function schedulePush(now) {
+        if (pushT && !now) return;
+        clearTimeout(pushT);
+        pushT = setTimeout(() => { pushT = null; pushAll(false); }, now ? 0 : 500);
+    }
+    async function pushAll(keepalive) {
+        const id = ident();
+        if (!id.on || (pushing && !keepalive)) return;
+        pushing = true;
+        try {
+            const pend = LOG.filter(e => e._n);
+            for (const e of pend) {
+                const rev = (e._r || 0) + 1, sentV = e._v || 0;
+                let r;
+                try {
+                    r = await fetch(recUrl(id, e.key) + '?print=silent', { method: 'PUT', keepalive: !!keepalive, body: JSON.stringify({ j: JSON.stringify(strip(e)), _rev: rev, _by: id.dev }) });
+                } catch (err) { break; }                         // нет сети: повторим позже
+                if (r.ok) { e._r = rev; if ((e._v || 0) === sentV) e._n = 0; }
+                else if (r.status === 401 || r.status === 403) {   // версия в облаке выше: подтянем и повторим в следующий раз
+                    try { const g = await (await fetch(recUrl(id, e.key))).json(); if (g && g._rev) e._r = g._rev; else e._r = rev; } catch (err) {}
+                    setTimeout(() => schedulePush(), 4000);
+                    break;
+                } else break;
+            }
+        } finally { pushing = false; persist(); }
+    }
+
+    // ---------- Окно обязательного имени ----------
+    function showGate() {
+        if (document.getElementById('deviceNameGate')) return;
+        const g = document.createElement('div');
+        g.id = 'deviceNameGate';
+        g.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(15,23,42,.92);display:flex;align-items:center;justify-content:center;padding:16px;font-family:Segoe UI,Roboto,Arial,sans-serif;';
+        g.innerHTML = `
+            <div style="background:#fff;border-radius:16px;max-width:420px;width:100%;padding:22px 20px;box-shadow:0 10px 40px rgba(0,0,0,.5);">
+                <div style="font-size:1.25rem;font-weight:800;color:#1e3a8a;margin-bottom:6px;">Введите имя устройства</div>
+                <div style="font-size:.9rem;color:#475569;line-height:1.4;margin-bottom:12px;">Пока имя не сохранено, работа в программе недоступна. Имя будет видно в истории действий. Например: «Касса», «Планшет зала», «Телефон Ани». Пароль администратора не нужен.</div>
+                <input id="deviceNameInput" type="text" maxlength="30" autocomplete="off" placeholder="Имя устройства" style="width:100%;box-sizing:border-box;padding:12px;font-size:1.05rem;border:2px solid #93c5fd;border-radius:10px;outline:none;">
+                <div id="deviceNameErr" style="color:#b91c1c;font-size:.85rem;min-height:1.2em;margin:6px 0;"></div>
+                <button id="deviceNameSave" style="width:100%;padding:13px;font-size:1.05rem;font-weight:700;background:#2563eb;color:#fff;border:0;border-radius:10px;cursor:pointer;">Сохранить</button>
+            </div>`;
+        document.body.appendChild(g);
+        Array.from(document.body.children).forEach(el => { if (el !== g && el.tagName !== 'SCRIPT') el.inert = true; });
+        const inp = document.getElementById('deviceNameInput');
+        const save = () => {
+            const v = inp.value.trim();
+            if (v.length < 2) { document.getElementById('deviceNameErr').textContent = 'Введите имя: минимум 2 символа.'; inp.focus(); return; }
+            window.setDeviceName(v);
+            g.remove();
+            Array.from(document.body.children).forEach(el => { el.inert = false; });
+            startSession();
+            window.devlogEvent('name', 'Задано имя устройства «' + v + '»');
+        };
+        document.getElementById('deviceNameSave').onclick = save;
+        inp.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+        setTimeout(() => inp.focus(), 50);
+    }
+
+    // ---------- Запись действий: оборачиваем функции программы ----------
+    let depth = 0;
+    const timerSnap = id => {
+        try {
+            const t = timers.find(x => x.id == id); if (!t) return null; const s = t.session || {};
+            return JSON.stringify([t.history.length, t.isRunning, s.startTime, s.totalExtensions, s.freeTimeMs, s.reducedTimeMs, t.isFixedPayment, s.accFixedAmount, (s.additionalServices || []).length, (s.swaps || []).length, s.pauseStart]);
+        } catch (e) { return null; }
+    };
+    const timerRun = id => { try { const t = timers.find(x => x.id == id); return t ? !!t.isRunning : false; } catch (e) { return false; } };
+    const timerPaused = id => { try { const t = timers.find(x => x.id == id); return !!(t && t.session && t.session.pauseStart); } catch (e) { return false; } };
+    const lsRaw = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
+    const shiftOpen = () => { try { return !!currentShift.isOpen; } catch (e) { return false; } };
+
+    function wrap(fname, snap, build) {
+        const orig = window[fname];
+        if (typeof orig !== 'function') return;
+        window[fname] = function () {
+            const args = arguments;
+            let before = null;
+            try { before = snap ? snap.apply(null, args) : null; } catch (e) {}
+            depth++;
+            let ret;
+            try { ret = orig.apply(this, args); }
+            finally { depth--; }
+            if (depth === 0) {
+                try {
+                    let after = snap ? snap.apply(null, args) : null;
+                    const res = build(Array.prototype.slice.call(args), before, after);
+                    if (res) window.devlogEvent(res[0], res[1]);
+                } catch (e) {}
+            }
+            return ret;
+        };
+    }
+    const changed = (b, a) => b !== a;
+    const dtLabel = d => (d === 'weekend' ? 'выходной' : 'будний');
+
+    function installWrappers() {
+        const ts = id => timerSnap(id);
+        wrap('startTimer', id => ({ s: timerSnap(id), run: timerRun(id), p: timerPaused(id) }), (a, b, af) => (!b.run && af.run) ? ['start', (b.p ? 'Продолжение таймера №' : 'Старт таймера №') + a[0]] : null);
+        wrap('pauseTimer', id => ({ run: timerRun(id) }), (a, b, af) => (b.run && !af.run) ? ['pause', 'Пауза таймера №' + a[0]] : null);
+        wrap('resetTimer', id => ({ s: timerSnap(id), st: (() => { try { return timers.find(x => x.id == id).session.startTime; } catch (e) { return null; } })() }),
+            (a, b, af) => (b.st && !af.st) ? ['reset', 'Сброс таймера №' + a[0] + ' (чек сформирован)'] : null);
+        wrap('extendTimer', ts, (a, b, af) => changed(b, af) ? ['extend', 'Продление таймера №' + a[0] + ' на ' + a[1] + ' мин'] : null);
+        wrap('fixedPaymentTimer', ts, (a, b, af) => changed(b, af) ? ['extend', 'Фикс. оплата таймера №' + a[0] + ': ' + a[1] + ' (' + a[2] + ')'] : null);
+        wrap('fixedRateExtendTimer', ts, (a, b, af) => changed(b, af) ? ['extend', 'Фикс. продление таймера №' + a[0] + ': ' + a[1] + ' (' + a[2] + ')'] : null);
+        wrap('addAdditionalService', ts, (a, b, af) => changed(b, af) ? ['extend', 'Доп. услуга, таймер №' + a[0] + ': ' + a[1] + ' (' + a[2] + ')'] : null);
+        wrap('addFreeTime', ts, (a, b, af) => changed(b, af) ? ['extend', 'Изменение времени таймера №' + a[0] + ': ' + (a[1] > 0 ? '+' : '') + a[1] + ' мин (бесплатно)'] : null);
+        wrap('swapDevice', (f, t) => timerSnap(f), (a, b, af) => changed(b, af) ? ['swap', 'Замена устройства: №' + a[0] + ' → №' + a[1]] : null);
+        wrap('confirmOpenShift', () => shiftOpen(), (a, b, af) => (!b && af) ? ['shift', 'Открытие смены №' + currentShift.shiftNumber + ' (' + dtLabel(a[0]) + '), сотрудник: ' + currentShift.workerName] : null);
+        wrap('closeShift', () => shiftOpen(), (a, b, af) => (b && !af) ? ['shift', 'Закрытие смены'] : null);
+        wrap('forceCloseShift', () => shiftOpen(), (a, b, af) => (b && !af) ? ['shift', 'Экстренное закрытие смены'] : null);
+        const shiftRaw = () => lsRaw(STORAGE_KEY_SHIFT_HISTORY) + '|' + lsRaw(STORAGE_KEY_DELETED_SHIFTS);
+        wrap('deleteShift', shiftRaw, (a, b, af) => changed(b, af) ? ['delete', 'Удаление смены (в корзину)'] : null);
+        wrap('deleteCurrentShiftFromDetails', shiftRaw, (a, b, af) => changed(b, af) ? ['delete', 'Удаление смены из отчёта (в корзину)'] : null);
+        wrap('deleteAllShifts', shiftRaw, (a, b, af) => changed(b, af) ? ['delete', 'Удаление всех смен (в корзину)'] : null);
+        wrap('clearAllShiftsHistory', shiftRaw, (a, b, af) => changed(b, af) ? ['delete', 'Очистка всей истории смен'] : null);
+        ['restoreShift', 'restoreAllShifts', 'restoreSingleShift', 'restoreSelectedShifts', 'restoreAllShiftsFromModal'].forEach(f =>
+            wrap(f, shiftRaw, (a, b, af) => changed(b, af) ? ['delete', 'Восстановление смен из корзины'] : null));
+        const unlRaw = () => lsRaw(STORAGE_KEY_UNLIMITED);
+        wrap('createUnlimitedRental', unlRaw, (a, b, af) => changed(b, af) ? ['unlimited', 'Новая безлимитная аренда (карточка №' + a[0] + ')'] : null);
+        wrap('finishUnlimitedRental', unlRaw, (a, b, af) => changed(b, af) ? ['unlimited', 'Завершение безлимитной аренды'] : null);
+        const delRaw = () => lsRaw(STORAGE_KEY_DELETED_CHECKS);
+        wrap('deleteSingleCheck', delRaw, (a, b, af) => changed(b, af) ? ['delete', 'Удаление чека таймера №' + a[0] + ' (в корзину)'] : null);
+        wrap('clearCurrentHistory', delRaw, (a, b, af) => changed(b, af) ? ['delete', 'Очистка истории таймера (чеки в корзину)'] : null);
+        ['restoreSingleCheck', 'restoreSelectedChecks', 'restoreAllChecks'].forEach(f =>
+            wrap(f, delRaw, (a, b, af) => changed(b, af) ? ['delete', 'Восстановление чеков из корзины'] : null));
+        wrap('saveSettings', () => lsRaw(STORAGE_KEY_SETTINGS), (a, b, af) => changed(b, af) ? ['settings', 'Сохранены настройки'] : null);
+        wrap('switchWorkspace', () => workspaces.active, (a, b, af) => ['ws', 'Переключение раздела: «' + wsName() + '»']);
+    }
+
+    // ---------- История устройств (экран в настройках) ----------
+    const TYPES = [
+        ['all', 'Все действия'], ['session', 'Вход / время в сети'], ['start', '▶ Старт и продолжение'], ['pause', '⏸ Пауза'], ['reset', '⟲ Сброс (чек)'],
+        ['extend', '＋ Продления, услуги, время'], ['swap', '⇄ Замена устройства'], ['shift', '🗓 Смены'], ['unlimited', '♾ Безлимит'],
+        ['delete', '🗑 Удаление и восстановление'], ['settings', '⚙ Настройки, разделы, имя']
+    ];
+    const TYPE_ICON = { start: '▶', pause: '⏸', reset: '⟲', extend: '＋', swap: '⇄', shift: '🗓', unlimited: '♾', delete: '🗑', settings: '⚙', ws: '⚙', name: '⚙', session: '🟢' };
+    const GROUP_OF = { ws: 'settings', name: 'settings' };
+    const DL = { all: null, range: [0, 0], limit: 200, err: '' };
+    const $ = id => document.getElementById(id);
+    const val = id => { const e = $(id); return e ? e.value : ''; };
+    const p2 = n => String(n).padStart(2, '0');
+    const fmtD = ts => { const d = new Date(ts); return p2(d.getDate()) + '.' + p2(d.getMonth() + 1) + '.' + d.getFullYear(); };
+    const fmtT = ts => { const d = new Date(ts); return p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds()); };
+    const fmtDT = ts => fmtD(ts) + ' ' + fmtT(ts);
+    function fmtDur(ms) {
+        const m = Math.round(ms / 60000);
+        if (m < 1) return ms > 0 ? 'менее минуты' : '0 мин';
+        const h = Math.floor(m / 60), mm = m % 60;
+        return h ? (h + ' ч ' + (mm ? mm + ' мин' : '')).trim() : mm + ' мин';
+    }
+    const sessEnd = (s, now) => s.end ? s.last : ((now - s.last > ONLINE_MS) ? s.last : now);
+    const isOnline = (s, now) => !s.end && (now - s.last <= ONLINE_MS);
+    const ymd = d => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+
+    window.devlogSettingsHtml = function () {
+        const now = new Date(), from = new Date(now.getTime() - 6 * 86400000);
+        const typeOpts = TYPES.map(t => `<option value="${t[0]}">${t[1]}</option>`).join('');
+        const inp = 'class="settings-input" style="margin-bottom:.4rem;"';
+        return `
+        <div class="settings-group" style="border-color:#fca5a5;background-color:#fef2f2;">
+            <div style="font-size:.9rem;color:#7f1d1d;margin-bottom:.8rem;font-weight:600;">Кто и когда заходил, какие действия делал и сколько времени был в сети. Если включена синхронизация, здесь видны все устройства; иначе только это.</div>
+            <label class="settings-label">Имя этого устройства (обязательное, видно в истории):</label>
+            <input type="text" id="dl-name" ${inp} maxlength="30" value="${esc(window.getDeviceName())}">
+            <button class="settings-action-btn" style="background-color:#7c3aed;color:white;" onclick="devlogSaveName()">💾 Сохранить имя устройства</button>
+
+            <div style="font-weight:700;margin:.8rem 0 .3rem;color:#7f1d1d;">Фильтры</div>
+            <div style="display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:.4rem;">
+                <button class="settings-action-btn" style="flex:1;min-width:90px;background:#475569;color:#fff;" onclick="devlogPreset(0)">Сегодня</button>
+                <button class="settings-action-btn" style="flex:1;min-width:90px;background:#475569;color:#fff;" onclick="devlogPreset(6)">7 дней</button>
+                <button class="settings-action-btn" style="flex:1;min-width:90px;background:#475569;color:#fff;" onclick="devlogPreset(29)">30 дней</button>
+            </div>
+            <label class="settings-label">Месяц (если выбран, даты ниже не учитываются):</label>
+            <input type="month" id="dl-month" ${inp}>
+            <label class="settings-label">Дата с / по:</label>
+            <div style="display:flex;gap:.4rem;"><input type="date" id="dl-from" ${inp} value="${ymd(from)}"><input type="date" id="dl-to" ${inp} value="${ymd(now)}"></div>
+            <label class="settings-label">Время суток с / по (необязательно):</label>
+            <div style="display:flex;gap:.4rem;"><input type="time" id="dl-tfrom" ${inp} onchange="devlogRender()"><input type="time" id="dl-tto" ${inp} onchange="devlogRender()"></div>
+            <label class="settings-label">Устройство:</label>
+            <select id="dl-dev" ${inp} onchange="devlogRender()"><option value="">Все устройства</option></select>
+            <label class="settings-label">Действие:</label>
+            <select id="dl-type" ${inp} onchange="devlogRender()">${typeOpts}</select>
+            <label class="settings-label">Поиск по тексту:</label>
+            <input type="text" id="dl-q" ${inp} placeholder="например: таймер 5, касса" oninput="devlogRender()">
+            <button class="settings-action-btn" style="background-color:#dc2626;color:white;" onclick="devlogLoad()">🔍 Показать</button>
+            <div id="dl-status" style="font-size:.85rem;margin:.4rem 0;font-weight:600;color:#7f1d1d;">Выберите период и нажмите «Показать».</div>
+            <div id="dl-summary" style="overflow-x:auto;"></div>
+            <div id="dl-list" style="overflow-x:auto;margin-top:.6rem;"></div>
+            <button class="settings-action-btn" id="dl-more" style="display:none;background:#475569;color:#fff;" onclick="devlogMore()">Показать ещё</button>
+        </div>`;
+    };
+    window.devlogSaveName = function () {
+        const v = val('dl-name').trim();
+        if (v.length < 2) { alert('Введите имя: минимум 2 символа.'); return; }
+        window.setDeviceName(v);
+        alert('Имя устройства сохранено: «' + v + '»');
+    };
+    window.devlogPreset = function (days) {
+        const now = new Date();
+        $('dl-month').value = '';
+        $('dl-from').value = ymd(new Date(now.getTime() - days * 86400000));
+        $('dl-to').value = ymd(now);
+        window.devlogLoad();
+    };
+    function getRange() {
+        const m = val('dl-month');
+        if (m) { const [y, mo] = m.split('-').map(Number); return [new Date(y, mo - 1, 1).getTime(), new Date(y, mo, 1).getTime() - 1]; }
+        const f = val('dl-from'), t = val('dl-to');
+        const a = f ? new Date(f + 'T00:00:00').getTime() : new Date(Date.now() - 6 * 86400000).setHours(0, 0, 0, 0);
+        const b = t ? new Date(t + 'T23:59:59.999').getTime() : Date.now();
+        return [a, b];
+    }
+    async function fetchRemote(from, to) {
+        const id = ident();
+        const url = `${id.url}/rooms/${enc(id.room)}/_log/records/activity.json?orderBy=${enc('"$key"')}&startAt=${enc('"' + pad(from) + '"')}&endAt=${enc('"' + pad(to) + '~"')}`;
+        const r = await fetch(url);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const data = (await r.json()) || {};
+        const out = [];
+        Object.keys(data).forEach(key => { try { const o = JSON.parse(data[key].j); o.key = key; out.push(o); } catch (e) {} });
+        return out;
+    }
+    window.devlogLoad = async function () {
+        const st = $('dl-status'); if (!st) return;
+        st.textContent = 'Загрузка…';
+        const [a, b] = getRange();
+        let remote = [], err = '';
+        const id = ident();
+        if (id.on) { try { remote = await fetchRemote(a - 3 * 86400000, b); } catch (e) { err = 'Нет связи с облаком: показаны только данные этого устройства.'; } }
+        else err = 'Синхронизация выключена: показаны только данные этого устройства.';
+        const map = {};
+        remote.concat(LOG.map(e => { const o = {}; Object.keys(e).forEach(k => { if (k[0] !== '_') o[k] = e[k]; }); return o; })).forEach(e => {
+            const prev = map[e.key];
+            if (!prev || (e.k === 's' && (e.last || 0) >= (prev.last || 0))) map[e.key] = e;
+        });
+        DL.all = Object.keys(map).map(k => map[k]);
+        DL.range = [a, b]; DL.limit = 200; DL.err = err;
+        // список устройств
+        const devs = {};
+        DL.all.forEach(e => { if (!devs[e.dev] || (e.ts || e.start || 0) > devs[e.dev].t) devs[e.dev] = { n: e.name, t: e.ts || e.start || 0 }; });
+        const sel = $('dl-dev'), keep = sel.value;
+        sel.innerHTML = '<option value="">Все устройства</option>' + Object.keys(devs).map(d => `<option value="${esc(d)}">${esc(devs[d].n)}</option>`).join('');
+        sel.value = devs[keep] ? keep : '';
+        window.devlogRender();
+    };
+    window.devlogMore = function () { DL.limit += 200; window.devlogRender(); };
+    function timeOk(ts) {
+        const f = val('dl-tfrom'), t = val('dl-tto');
+        if (!f && !t) return true;
+        const d = new Date(ts), m = d.getHours() * 60 + d.getMinutes();
+        const pm = s => { const [h, mi] = s.split(':').map(Number); return h * 60 + mi; };
+        const a = f ? pm(f) : 0, b = t ? pm(t) : 1439;
+        return a <= b ? (m >= a && m <= b) : (m >= a || m <= b);
+    }
+    window.devlogRender = function () {
+        if (!DL.all || !$('dl-list')) return;
+        const now = Date.now(), [ra, rb] = DL.range;
+        const dev = val('dl-dev'), type = val('dl-type') || 'all', q = val('dl-q').trim().toLowerCase();
+        const sessions = DL.all.filter(e => e.k === 's' && (!dev || e.dev === dev) && e.start <= rb && sessEnd(e, now) >= ra);
+        const events = DL.all.filter(e => e.k === 'e' && e.ts >= ra && e.ts <= rb && (!dev || e.dev === dev) && timeOk(e.ts));
+        const evType = e => GROUP_OF[e.t] || e.t;
+        // сводка по устройствам
+        const sum = {};
+        const get = e => sum[e.dev] || (sum[e.dev] = { name: e.name, nameT: 0, sess: 0, ms: 0, acts: 0, last: 0, online: false });
+        sessions.forEach(s => {
+            const r = get(s); if ((s.start || 0) >= r.nameT) { r.name = s.name; r.nameT = s.start; }
+            r.sess++; r.ms += Math.max(0, Math.min(sessEnd(s, now), rb) - Math.max(s.start, ra));
+            r.last = Math.max(r.last, s.last || s.start); if (isOnline(s, now)) r.online = true;
+        });
+        events.forEach(e => { const r = get(e); if (e.ts >= r.nameT) { r.name = e.name; r.nameT = e.ts; } r.acts++; r.last = Math.max(r.last, e.ts); });
+        const th = 'style="text-align:left;padding:4px 8px;border-bottom:2px solid #fca5a5;white-space:nowrap;"', td = 'style="padding:4px 8px;border-bottom:1px solid #fecaca;vertical-align:top;"';
+        const rows = Object.keys(sum).sort((x, y) => sum[y].last - sum[x].last).map(d => { const r = sum[d]; return `<tr><td ${td}><b>${esc(r.name)}</b></td><td ${td}>${r.sess}</td><td ${td}>${esc(fmtDur(r.ms))}</td><td ${td}>${r.acts}</td><td ${td}>${r.last ? esc(fmtDT(r.last)) : '—'}</td><td ${td}>${r.online ? '<span style="color:#15803d;font-weight:700;">● онлайн</span>' : '<span style="color:#6b7280;">не в сети</span>'}</td></tr>`; }).join('');
+        $('dl-summary').innerHTML = rows ? `<div style="font-weight:700;margin:.4rem 0;color:#7f1d1d;">Сводка по устройствам (${esc(fmtD(ra))} — ${esc(fmtD(rb))})</div><table style="border-collapse:collapse;font-size:.82rem;width:100%;"><tr><th ${th}>Устройство</th><th ${th}>Входов</th><th ${th}>Время в сети</th><th ${th}>Действий</th><th ${th}>Последняя активность</th><th ${th}>Статус</th></tr>${rows}</table>` : '';
+        // список
+        let list = [];
+        if (type === 'all' || type === 'session') sessions.forEach(s => { if (timeOk(s.start)) list.push({ ts: s.start, name: s.name, ws: s.ws, ic: '🟢', text: 'Вход в программу. ' + (isOnline(s, now) ? 'Сейчас в сети (' + fmtDur(now - s.start) + ')' : 'Был в сети ' + fmtDur(Math.max(0, sessEnd(s, now) - s.start)) + ', до ' + fmtT(sessEnd(s, now))) }); });
+        if (type !== 'session') events.forEach(e => { if (type === 'all' || evType(e) === type) list.push({ ts: e.ts, name: e.name, ws: e.ws, ic: TYPE_ICON[e.t] || '•', text: e.x }); });
+        if (q) list = list.filter(r => (r.name + ' ' + r.text + ' ' + (r.ws || '')).toLowerCase().includes(q));
+        list.sort((x, y) => y.ts - x.ts);
+        const shown = list.slice(0, DL.limit);
+        $('dl-list').innerHTML = shown.length ? `<table style="border-collapse:collapse;font-size:.82rem;width:100%;"><tr><th ${th}>Дата и время</th><th ${th}>Устройство</th><th ${th}>Действие</th><th ${th}>Раздел</th></tr>${shown.map(r => `<tr><td ${td}>${esc(fmtDT(r.ts))}</td><td ${td}><b>${esc(r.name)}</b></td><td ${td}>${r.ic} ${esc(r.text)}</td><td ${td}>${esc(r.ws || '')}</td></tr>`).join('')}</table>` : '<div style="padding:.6rem;color:#6b7280;">Ничего не найдено по этим фильтрам.</div>';
+        $('dl-more').style.display = list.length > DL.limit ? '' : 'none';
+        $('dl-status').textContent = (DL.err ? DL.err + ' ' : '') + 'Записей: ' + list.length + (list.length > DL.limit ? ' (показано ' + DL.limit + ')' : '') + '.';
+    };
+
+    // ---------- Запуск ----------
+    function init() {
+        installWrappers();
+        if (!window.getDeviceName()) showGate(); else startSession();
+        setInterval(() => heartbeat(false), HB_MS);
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) heartbeat(false);
+            else if (cur && cur.end) startSession(); else heartbeat(false);
+        });
+        window.addEventListener('pagehide', () => { heartbeat(true); persist(true); pushAll(true); });
+        window.addEventListener('pageshow', e => { if (e.persisted && window.getDeviceName()) startSession(); });
+        window.addEventListener('online', () => schedulePush(true));
+    }
+    window.__devlog = { get log() { return LOG; }, get cur() { return cur; } };
+    document.addEventListener('DOMContentLoaded', () => { try { init(); } catch (e) { console.error('devlog init', e); } });
 })();
 
     </script>
