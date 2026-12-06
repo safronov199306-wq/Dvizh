@@ -8820,6 +8820,7 @@ function restoreAllChecks() {
         modal().innerHTML = `<div class="cv-modal" data-k="ws"><div class="cv-box"><h3>Выберите раздел</h3><div class="cv-list" style="padding:8px 16px 16px;display:flex;flex-direction:column;gap:10px">${list.map(w => `<button class="cv-btn" style="background:#4f46e5;color:#fff;font-size:1.15rem;padding:16px" data-ws="${esc(w.id)}">${esc(w.name)}</button>`).join('')}</div></div></div>`;
         modal().querySelectorAll('button[data-ws]').forEach(b => b.onclick = () => { ST.filter.ws = b.dataset.ws; saveFilter(); closeModal(); render(); });
     }
+    const rented = ws => devices(ws).filter(d => inRent(rec(ws, 'timers', String(d.id))));
     function openPicker() {
         const ws = ST.filter.ws; if (!ws) { openWsChooser(); return; }
         ST.picker = new Set((ST.filter.sel[ws] || []).map(String));
@@ -8831,15 +8832,17 @@ function restoreAllChecks() {
             <div class="cv-foot"><button class="cv-btn" style="background:#e2e8f0;color:#334155" id="cvCancel">Отмена</button><button class="cv-btn" style="background:#2563eb;color:#fff" id="cvSave">Сохранить</button></div></div></div>`;
         const draw = () => {
             const q = modal().querySelector('#cvQ').value.trim().toLowerCase();
-            const list = devices(ws).filter(d => !q || (d.name + ' ' + d.id + ' ' + d.gname).toLowerCase().includes(q));
-            modal().querySelector('#cvList').innerHTML = list.length ? list.map(d => `<label class="cv-item"><input type="checkbox" data-id="${esc(d.id)}" ${ST.picker.has(String(d.id)) ? 'checked' : ''}><div class="cv-badge" style="background:${esc(d.color)}">${esc(d.icon && d.icon.trim() ? d.icon : d.id)}</div><div style="font-weight:700;font-size:1.05rem">${esc(d.name)}</div></label>`).join('') : '<div style="padding:18px;color:#64748b;text-align:center">Ничего не найдено</div>';
+            const list = rented(ws).filter(d => !q || (d.name + ' ' + d.id + ' ' + d.gname).toLowerCase().includes(q));
+            modal().querySelector('#cvList').innerHTML = list.length ? list.map(d => `<label class="cv-item"><input type="checkbox" data-id="${esc(d.id)}" ${ST.picker.has(String(d.id)) ? 'checked' : ''}><div class="cv-badge" style="background:${esc(d.color)}">${esc(d.icon && d.icon.trim() ? d.icon : d.id)}</div><div style="font-weight:700;font-size:1.05rem">${esc(d.name)}</div></label>`).join('') : `<div style="padding:18px;color:#64748b;text-align:center">${q ? 'Ничего не найдено' : 'Сейчас нет устройств в аренде'}</div>`;
             modal().querySelectorAll('#cvList input').forEach(i => i.onchange = () => { if (i.checked) ST.picker.add(i.dataset.id); else ST.picker.delete(i.dataset.id); });
         };
         modal().querySelector('#cvQ').oninput = draw; draw();
         modal().querySelector('#cvCancel').onclick = closeModal;
         modal().querySelector('#cvSave').onclick = () => {
-            const ids = devices(ws).map(d => String(d.id)).filter(id => ST.picker.has(id));
-            const rest = (ST.filter.sel[ws] || []).map(String).filter(id => !devices(ws).some(d => String(d.id) === id) && ST.picker.has(id));
+            // в списке только арендованные: отмеченные из них берём из окна, а ранее выбранные, но сейчас свободные, не теряем
+            const shown = new Set(rented(ws).map(d => String(d.id)));
+            const ids = [...shown].filter(id => ST.picker.has(id));
+            const rest = (ST.filter.sel[ws] || []).map(String).filter(id => !shown.has(id) && ST.picker.has(id));
             ST.filter.sel[ws] = ids.concat(rest).map(x => (/^\d+$/.test(x) ? +x : x));
             if (!ST.filter.sel[ws].length) delete ST.filter.sel[ws];
             saveFilter(); closeModal(); render();
