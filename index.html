@@ -4171,7 +4171,8 @@
             const html =
                 settingsCategoryHtml('sync', '☁ Синхронизация устройств', 'ссылка на базу Firebase, код комнаты и правила: все устройства работают как одно целое', syncSettingsHtml()) +
                 settingsCategoryHtml('devlog', '📜 История устройств', 'кто и когда заходил, действия, время в сети, фильтры', devlogSettingsHtml()) +
-                settingsCategoryHtml('client', '📱 Экран клиента', 'ссылка и QR для клиентов, кнопки-ссылки, фон, названия устройств', clientSettingsHtml()) +
+                settingsCategoryHtml('client', '📱 Экран клиента', 'ссылка и QR для клиентов, кнопки разделов, кнопки-ссылки, фон, названия устройств', clientSettingsHtml()) +
+                settingsCategoryHtml('site', '🌐 Сайт', 'адрес сайта (например, другой репозиторий на GitHub), на который ведут ссылка и QR клиента', siteSettingsHtml()) +
                 settingsCategoryHtml('workspaces', '🗂 Разделы программы', 'названия разделов (например «Снегокаты» и «Плюшки»), у каждого свои настройки и статистика', workspacesSettingsHtml()) +
                 settingsCategoryHtml('transfer', '💾 Перенос настроек', 'выгрузить все настройки в файл и загрузить их на другом устройстве', transferSettingsHtml()) +
                 settingsCategoryHtml('screen', '🖥 Главный экран', 'что показывать на экране: часы и дата, ползунок масштаба, кнопки паузы и сводки', blkScreen) +
@@ -8221,6 +8222,8 @@ function restoreAllChecks() {
     .cv-glow.gm-blink{animation:cvblink var(--gs,1.2s) ease-in-out infinite}
     @keyframes cvblink{0%,100%{background:var(--gc);box-shadow:0 0 12px var(--gc)}50%{background:transparent;box-shadow:none}}
     @media (prefers-reduced-motion:reduce){.cv-glow::before,.cv-glow{animation-duration:12s !important}}
+    .cv-chip.cv-chipx,.cv-chip.cv-chipx.on{background:none;border:0;padding:0;border-radius:0;color:inherit;font:inherit}
+    div.cv-chipx{display:inline-block}
     `;
     const st = document.createElement('style'); st.id = 'cvCss'; st.textContent = css;
     document.head.appendChild(st);
@@ -8244,8 +8247,12 @@ function restoreAllChecks() {
     function defKit(title, color) {
         return { id: 'k' + rnd(5), title, icon: '', iconSize: 56, url: '', text: 'Подписаться', textColor: '#ffffff', btnColor: color, size: 18, font: FONTS[0][0], radius: 14, glow: true, glowType: 'rainbow', glowColor: '#22c55e', speed: 3, thick: 3 };
     }
+    // Вид кнопок разделов («Снегокаты», «Плюшки»…) на экране клиента
+    function defChip() {
+        return { size: 16, padY: 8, radius: 22, font: FONTS[0][0], textColor: '#3730a3', btnColor: '#ffffff', activeText: '#ffffff', activeColor: '#4f46e5', borderColor: '#818cf8', glow: false, glowType: 'rainbow', glowColor: '#22c55e', speed: 3, thick: 3 };
+    }
     function defCfg() {
-        return { on: false, pubRoom: 'c' + rnd(12), nameSize: 18, nameColor: '#1f2937', nameBg: '#ffffff', bg: { color: '#eef2ff', img: '', url: '', opacity: 60 }, kits: [defKit('VK', '#0077FF'), defKit('MAX', '#7B3FF2')] };
+        return { on: false, site: '', pubRoom: 'c' + rnd(12), nameSize: 18, nameColor: '#1f2937', nameBg: '#ffffff', bg: { color: '#eef2ff', img: '', url: '', opacity: 60 }, chip: defChip(), wsNames: {}, kits: [defKit('VK', '#0077FF'), defKit('MAX', '#7B3FF2')] };
     }
     function loadCfg() {
         let c = null;
@@ -8254,18 +8261,49 @@ function restoreAllChecks() {
         if (!c || typeof c !== 'object') return d;
         const out = Object.assign(d, c);
         out.bg = Object.assign(d.bg, c.bg || {});
+        out.chip = Object.assign(d.chip, (c.chip && typeof c.chip === 'object') ? c.chip : {});
+        out.wsNames = {};
+        if (c.wsNames && typeof c.wsNames === 'object') Object.keys(c.wsNames).forEach(k => { const v = String(c.wsNames[k] || '').trim().slice(0, 40); if (v) out.wsNames[k] = v; });
+        out.site = typeof c.site === 'string' ? c.site : '';
         out.kits = Array.isArray(c.kits) ? c.kits.map(k => Object.assign(defKit('', '#2563eb'), k)) : d.kits;
         if (!/^[A-Za-z0-9_-]{6,60}$/.test(out.pubRoom || '')) out.pubRoom = d.pubRoom;
         return out;
     }
     window.cvLoadCfg = loadCfg;
     const ident = () => (window.syncIdentity ? window.syncIdentity() : { on: false, url: '', room: '', dev: '' });
+    // Адрес сайта: https://имя.github.io/репозиторий/ (или прямой адрес файла .html). '' - не задан, null - неверный
+    function normSite(v) {
+        v = String(v || '').trim();
+        if (!v) return '';
+        if (!/^https?:\/\//i.test(v)) { if (/^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(v)) v = 'https://' + v; else return null; }
+        let u; try { u = new URL(v); } catch (e) { return null; }
+        let path = u.pathname || '/';
+        if (!/\.[A-Za-z0-9]+$/.test(path.split('/').pop()) && !path.endsWith('/')) path += '/';
+        return u.origin + path;
+    }
+    window.cvNormSite = normSite;
+    const defaultBase = () => (location.protocol === 'http:' || location.protocol === 'https:') ? location.origin + location.pathname : 'https://ВАШ-САЙТ/';
     window.cvClientLink = function (cfg) {
         const id = ident();
         if (!id.on) return '';
-        const b64 = btoa(unescape(encodeURIComponent(JSON.stringify({ u: id.url, r: (cfg || loadCfg()).pubRoom })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-        const base = (location.protocol === 'http:' || location.protocol === 'https:') ? location.origin + location.pathname : 'https://ВАШ-САЙТ/';
+        const c = cfg || loadCfg();
+        const b64 = btoa(unescape(encodeURIComponent(JSON.stringify({ u: id.url, r: c.pubRoom })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const base = normSite(c.site) || defaultBase();
         return base + '#client=' + b64;
+    };
+
+    // Кнопка раздела (общая для настроек и экрана клиента): размер, подсветка, цвета, размер текста
+    window.cvChipHtml = function (c, text, active, n, wsId, asDiv) {
+        c = Object.assign(defChip(), c || {});
+        const num = (v, lo, hi, d) => Math.max(lo, Math.min(hi, isFinite(+v) && v !== '' && v !== null ? +v : d));
+        const size = num(c.size, 10, 48, 16), padY = num(c.padY, 2, 30, 8), rad = num(c.radius, 0, 40, 22), thick = num(c.thick, 1, 10, 3);
+        const gl = c.glow ? 'gm-' + (['rainbow', 'run', 'pulse', 'blink'].includes(c.glowType) ? c.glowType : 'pulse') : 'gm-off';
+        const gst = `--gc:${c.glowColor};--gs:${Math.max(.3, +c.speed || 3)}s;--gw:${thick}px;--gr:${rad + thick}px`;
+        const bg = active ? c.activeColor : c.btnColor, fg = active ? c.activeText : c.textColor, bd = active ? c.activeColor : c.borderColor;
+        const sub = `font:800 ${size}px ${c.font || FONTS[0][0]};background:${bg};color:${fg};border:2px solid ${bd};border-radius:${rad}px;padding:${padY}px ${Math.round(padY * 1.8)}px`;
+        const tag = asDiv ? 'div' : 'button';
+        const cnt = n ? `<i style="font-style:normal;opacity:.85;margin-left:6px;font-size:.85em">✓${n}</i>` : '';
+        return `<${tag} class="cv-chip cv-chipx ${active ? 'on' : ''}"${wsId != null ? ` data-ws="${esc(wsId)}"` : ''}${asDiv ? '' : ' type="button"'}><span class="cv-glow ${gl}" style="${esc(gst)}"><span class="cv-sub" style="${esc(sub)}">${esc(text)}${cnt}</span></span></${tag}>`;
     };
 
     let D = null;    // черновик настроек
@@ -8366,7 +8404,7 @@ function restoreAllChecks() {
     }
     window.cvsSet = function (k, v) {
         if (k === 'bg.opacity') D.bg.opacity = +v; else if (k === 'bg.color') D.bg.color = v; else if (k === 'bg.url') { D.bg.url = v.trim(); if (v.trim()) D.bg.img = ''; } else D[k] = v;
-        if (k === 'pubRoom') { const l = $('cvs-link'); if (l) l.value = window.cvClientLink(D); }
+        if (k === 'pubRoom') siteLinks();
         if (k === 'on') {
             const id = ident();
             if (v && id.on && D.pubRoom === id.room) { alert('Код для клиентов не должен совпадать с кодом рабочей комнаты. Нажмите «Новый код».'); D.on = false; const c = $('cvs-on'); if (c) c.checked = false; return; }
@@ -8375,6 +8413,102 @@ function restoreAllChecks() {
         }
         if (k.startsWith('bg.')) cvsBgPrev();
         const pv = $('cvs-nameprev'); if (pv) { pv.style.fontSize = D.nameSize + 'px'; pv.style.color = D.nameColor; pv.style.background = D.nameBg; }
+    };
+    // Кнопки разделов
+    function chipPrev() {
+        const p = $('cvs-chipprev'); if (!p) return;
+        const wl = (typeof workspaces !== 'undefined' && workspaces.list) ? workspaces.list : [];
+        const nm = i => (wl[i] ? (D.wsNames[wl[i].id] || wl[i].name) : (i ? 'Плюшки' : 'Снегокаты'));
+        p.innerHTML = window.cvChipHtml(D.chip, nm(0), true, 0, null, true) + ' ' + window.cvChipHtml(D.chip, nm(1), false, 2, null, true);
+    }
+    function chipBoxInner() {
+        const ch = D.chip, inp = 'class="settings-input" style="margin-bottom:.35rem;"';
+        const fo = FONTS.map(f => `<option value="${esc(f[0])}" ${f[0] === ch.font ? 'selected' : ''}>${f[1]}</option>`).join('');
+        const go = GLOW.map(g => `<option value="${g[0]}" ${g[0] === ch.glowType ? 'selected' : ''}>${g[1]}</option>`).join('');
+        const col = (lbl, key) => `<div><label class="settings-label">${lbl}</label><input type="color" value="${esc(ch[key])}" oninput="cvsChip('${key}',this.value)"></div>`;
+        return `<div id="cvs-chipprev" style="text-align:center;padding:12px;background:#e2e8f0;border-radius:10px;margin:.5rem 0;"></div>
+            ${rangeRow('Размер текста, px', 'cvs-ch-size', 10, 48, 1, ch.size, `cvsChip('size',+this.value)`)}
+            ${rangeRow('Размер кнопки (высота и ширина), px', 'cvs-ch-pad', 2, 30, 1, ch.padY, `cvsChip('padY',+this.value)`)}
+            ${rangeRow('Скругление углов, px', 'cvs-ch-rad', 0, 40, 1, ch.radius, `cvsChip('radius',+this.value)`)}
+            <label class="settings-label">Шрифт</label>
+            <select ${inp} onchange="cvsChip('font',this.value)">${fo}</select>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              ${col('Текст', 'textColor')}${col('Кнопка', 'btnColor')}${col('Рамка', 'borderColor')}
+              ${col('Текст выбранной', 'activeText')}${col('Выбранная кнопка', 'activeColor')}
+            </div>
+            <div class="switch-row" style="margin-top:.5rem;"><span class="full-label">Подсветка вокруг кнопок:</span>
+              <label class="switch"><input type="checkbox" ${ch.glow ? 'checked' : ''} onchange="cvsChip('glow',this.checked)"><span class="slider"></span></label></div>
+            <label class="settings-label">Вид подсветки</label>
+            <select ${inp} onchange="cvsChip('glowType',this.value)">${go}</select>
+            <div><label class="settings-label">Цвет подсветки (для режимов с одним цветом)</label><input type="color" value="${esc(ch.glowColor)}" oninput="cvsChip('glowColor',this.value)"></div>
+            ${rangeRow('Скорость (секунд на круг), меньше = быстрее', 'cvs-ch-sp', 0.5, 10, 0.5, ch.speed, `cvsChip('speed',+this.value)`)}
+            ${rangeRow('Толщина подсветки, px', 'cvs-ch-th', 1, 10, 1, ch.thick, `cvsChip('thick',+this.value)`)}
+            <button class="settings-action-btn" style="background:#64748b;color:#fff;" onclick="cvsChipReset()">↩ Вернуть вид по умолчанию</button>
+            <div style="font-weight:700;color:#0f766e;margin:.8rem 0 .3rem;">Названия кнопок для клиента</div>
+            <div style="font-size:.85rem;color:#475569;">Можно написать своё название, оно показывается только клиенту. Пусто - используется название раздела из программы.</div>
+            ${((typeof workspaces !== 'undefined' && workspaces.list) ? workspaces.list : []).map(w => `<label class="settings-label">Раздел «${esc(w.name)}»:</label><input type="text" ${inp} maxlength="40" data-id="${esc(w.id)}" placeholder="${esc(w.name)}" value="${esc(D.wsNames[w.id] || '')}" oninput="cvsWsName(this.dataset.id,this.value)">`).join('')}`;
+    }
+    window.cvsChip = function (k, v) { D.chip[k] = v; chipPrev(); };
+    window.cvsWsName = function (id, v) { v = String(v).trim().slice(0, 40); if (v) D.wsNames[id] = v; else delete D.wsNames[id]; chipPrev(); };
+    window.cvsChipReset = function () { D.chip = defChip(); const b = $('cvs-chipbox'); if (b) { b.innerHTML = chipBoxInner(); chipPrev(); } };
+
+    // Сайт (адрес для ссылки клиента)
+    function siteLinks() {
+        const l = window.cvClientLink(D);
+        ['cvs-link', 'site-link'].forEach(i => { const e = $(i); if (e) e.value = l; });
+    }
+    function siteMsg(t, bad) { const e = $('site-status'); if (e) { e.textContent = t; e.style.color = bad ? '#b91c1c' : '#134e4a'; } }
+    window.cvsSite = function (v) {
+        const n = normSite(v);
+        if (n === null) { siteMsg('Адрес указан неверно. Пример: https://имя.github.io/репозиторий/', true); return; }
+        D.site = n;
+        const inp = $('site-in'); if (inp && n) inp.value = n;
+        siteLinks();
+        const ok = window.cvsCommit();
+        siteMsg(n ? (ok ? 'Адрес сохранён. Ссылка и QR для клиентов теперь ведут на этот сайт.' : 'Адрес принят, но не сохранён: проверьте код для клиентов.') : 'Адрес не задан: используется сайт, где открыта программа.', !ok && !!n);
+    };
+    window.cvsSiteReset = function () { const inp = $('site-in'); if (inp) inp.value = ''; window.cvsSite(''); };
+    window.cvsSiteOpen = function () {
+        const l = window.cvClientLink(D);
+        if (!l) { alert('Сначала включите и сохраните подключение к базе (раздел ☁ Синхронизация).'); return; }
+        window.open(l, '_blank', 'noopener');
+    };
+    window.cvsSiteCheck = async function () {
+        const n = normSite(D.site) || defaultBase();
+        if (/ВАШ-САЙТ/.test(n)) { siteMsg('Укажите адрес сайта.', true); return; }
+        siteMsg('Проверяю…');
+        let t = null;
+        try {
+            const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 12000);
+            const r = await fetch(n + (n.includes('?') ? '&' : '?') + 'chk=' + Date.now(), { cache: 'no-store', signal: ctl.signal });
+            clearTimeout(tm);
+            if (!r.ok) { siteMsg('Страница не открылась (код ' + r.status + '). Проверьте адрес. Для GitHub Pages: он включён в настройках репозитория, файл называется index.html, после загрузки прошло 1-2 минуты.', true); return; }
+            t = await r.text();
+        } catch (e) { siteMsg('Автоматически проверить не удалось (сайт может не разрешать проверку отсюда). Нажмите «Открыть ссылку клиента» и посмотрите вручную.', true); return; }
+        if (!/__CLIENT_MODE/.test(t) || !/clientRoot/.test(t)) siteMsg('Страница открылась, но это не эта программа (нет экрана клиента). Загрузите туда файл index.html из программы.', true);
+        else if (!/cvChipHtml/.test(t)) siteMsg('Программа там найдена, но старой версии: новые настройки (кнопки разделов) клиент не увидит. Загрузите туда актуальный index.html.', true);
+        else siteMsg('Всё в порядке: на этом адресе есть программа с экраном клиента нужной версии.');
+    };
+    window.siteSettingsHtml = function () {
+        if (!D) D = clone(loadCfg());
+        const inp = 'class="settings-input" style="margin-bottom:.35rem;"';
+        const id = ident();
+        const warn = id.on ? '' : `<div style="color:#b91c1c;font-weight:700;margin-bottom:.5rem;">Ссылка появится после включения синхронизации (раздел «☁ Синхронизация устройств»).</div>`;
+        return `<div class="settings-group" style="border-color:#93c5fd;background:#eff6ff;">
+            <div style="font-size:.9rem;color:#1e3a8a;margin-bottom:.6rem;font-weight:600;">Адрес сайта, на который ведут ссылка и QR-код для клиентов. Например, программу можно выложить в другой репозиторий на GitHub: загрузите туда этот же файл index.html (в корень репозитория), включите GitHub Pages, а адрес вида https://имя.github.io/репозиторий/ впишите ниже. Данные клиент берёт из облака, поэтому с любого сайта увидит те же таймеры.</div>
+            ${warn}
+            <label class="settings-label">Адрес сайта (пусто = там, где сейчас открыта программа):</label>
+            <input type="text" id="site-in" ${inp} placeholder="https://имя.github.io/репозиторий/" value="${esc(D.site || '')}" onchange="cvsSite(this.value)">
+            <div style="font-size:.8rem;color:#475569;margin-bottom:.4rem;">Сейчас по умолчанию: ${esc(defaultBase())}</div>
+            <label class="settings-label">Ссылка для клиентов (из неё сделайте QR-код):</label>
+            <input type="text" id="site-link" ${inp} readonly value="${esc(window.cvClientLink(D))}">
+            <button class="settings-action-btn" style="background:#0891b2;color:#fff;" onclick="cvsCopyLink()">📋 Скопировать ссылку</button>
+            <button class="settings-action-btn" style="background:#2563eb;color:#fff;" onclick="cvsSiteCheck()">🔍 Проверить адрес</button>
+            <button class="settings-action-btn" style="background:#059669;color:#fff;" onclick="cvsSiteOpen()">↗ Открыть ссылку клиента</button>
+            <button class="settings-action-btn" style="background:#64748b;color:#fff;" onclick="cvsSiteReset()">↩ Вернуть адрес по умолчанию</button>
+            <div id="site-status" style="font-size:.85rem;font-weight:600;color:#134e4a;margin:.3rem 0;"></div>
+            <div style="font-size:.8rem;color:#475569;">Если вы обновляете программу, не забудьте выложить новый index.html и в тот репозиторий: клиентский экран работает на том файле, который открыт по ссылке.</div>
+        </div>`;
     };
     window.cvsBgClear = function () { D.bg.img = ''; D.bg.url = ''; const u = $('cvs-bgurl'); if (u) u.value = ''; cvsBgPrev(); };
     window.cvsNewCode = function () {
@@ -8455,7 +8589,11 @@ function restoreAllChecks() {
             ${rangeRow('Непрозрачность изображения, %', 'cvs-bo', 0, 100, 1, D.bg.opacity, `cvsSet('bg.opacity',this.value)`)}
             <button class="settings-action-btn" style="background:#64748b;color:#fff;" onclick="cvsBgClear()">Убрать изображение</button>
 
-            <div style="font-weight:800;color:#0f766e;margin:1rem 0 .4rem;">4. Ссылки клиента: иконки и кнопки <span id="cvs-kitcount" style="font-weight:600;color:#475569;">${D.kits.length} из ${MAXKITS}</span></div>
+            <div style="font-weight:800;color:#0f766e;margin:1rem 0 .4rem;">4. Кнопки разделов («Снегокаты», «Плюшки»…)</div>
+            <div style="font-size:.85rem;color:#475569;">Так выглядят кнопки переключения разделов у клиента: размер, подсветка, размер текста, цвета и названия.</div>
+            <div id="cvs-chipbox">${chipBoxInner()}</div>
+
+            <div style="font-weight:800;color:#0f766e;margin:1rem 0 .4rem;">5. Ссылки клиента: иконки и кнопки <span id="cvs-kitcount" style="font-weight:600;color:#475569;">${D.kits.length} из ${MAXKITS}</span></div>
             <div style="font-size:.85rem;color:#475569;">Каждый комплект: иконка сверху и кнопка со ссылкой под ней. Иконки идут слева направо. Комплект без ссылки клиенту не показывается.</div>
             <div id="cvs-kits">${D.kits.map(kitHtml).join('')}</div>
             <button class="settings-action-btn" id="cvs-addkit" style="background:#0d9488;color:#fff;${D.kits.length >= MAXKITS ? 'display:none;' : ''}" onclick="cvsAddKit()">➕ Добавить комплект</button>
@@ -8464,6 +8602,9 @@ function restoreAllChecks() {
         </div>
         `;
     };
+    // предпросмотр кнопок разделов рисуем после того, как окно настроек собрано
+    const __clientSettingsHtml = window.clientSettingsHtml;
+    window.clientSettingsHtml = function () { const h = __clientSettingsHtml(); setTimeout(chipPrev, 0); return h; };
 
     // ---------- Публикация (зеркало) для клиентов ----------
     const M = { sig: {}, rev: 0, timer: null, busy: false, again: false, status: '' };
@@ -8519,7 +8660,7 @@ function restoreAllChecks() {
             queue(jobs, ws, 'cs', 'main', sanCs(appSettings), force);
             timers.forEach(t => queue(jobs, ws, 'timers', String(t.id), sanTimer(t), force));
             queue(jobs, '_global', 'workspaces', 'list', { list: workspaces.list.map(w => ({ id: w.id, name: w.name })) }, force);
-            const pub = Object.assign({}, loadCfg()); delete pub.pubRoom; delete pub.on;
+            const pub = Object.assign({}, loadCfg()); delete pub.pubRoom; delete pub.on; delete pub.site;
             queue(jobs, '_global', 'clientcfg', 'main', pub, force);
             if (jobs.length) { const f = await runJobs(jobs, a); M.status = f ? 'Часть данных не отправилась (нет связи?).' : 'Опубликовано: ' + new Date().toLocaleTimeString(); }
         } catch (e) { M.status = 'Ошибка публикации'; }
@@ -8599,6 +8740,7 @@ function restoreAllChecks() {
         try { const o = JSON.parse(r.j); CACHE.set(ck, { j: r.j, o }); return o; } catch (e) { return null; }
     }
     const wsList = () => { const l = rec('_global', 'workspaces', 'list'); return (l && Array.isArray(l.list)) ? l.list : []; };
+    const wsTitle = w => ((rec('_global', 'clientcfg', 'main') || {}).wsNames || {})[w.id] || w.name;
     const cfg = () => rec('_global', 'clientcfg', 'main') || { kits: [], bg: {}, nameSize: 18, nameColor: '#1f2937', nameBg: '#ffffff' };
     // «В аренде»: таймер идёт, на паузе или сессия начата и ещё не сброшена; безлимитная карта - когда есть активные аренды
     const inRent = tr => !!tr && (tr.unl ? (+tr.busy || 0) > 0 : !!(tr.run || tr.paused || tr.started));
@@ -8743,7 +8885,7 @@ function restoreAllChecks() {
             else { ST.filter.ws = null; openWsChooser(); }
         }
         // чипы разделов
-        elChips.innerHTML = list.map(w => { const n = (ST.filter.sel[w.id] || []).length; return `<button class="cv-chip ${w.id === ST.filter.ws ? 'on' : ''}" data-ws="${esc(w.id)}">${esc(w.name)}${n ? `<i>✓${n}</i>` : ''}</button>`; }).join('');
+        elChips.innerHTML = list.map(w => window.cvChipHtml(c.chip, wsTitle(w), w.id === ST.filter.ws, (ST.filter.sel[w.id] || []).length, w.id)).join('');
         elChips.querySelectorAll('.cv-chip').forEach(b => b.onclick = () => { ST.filter.ws = b.dataset.ws; saveFilter(); render(); });
         // поиск
         const total = list.reduce((s, w) => s + (ST.filter.sel[w.id] || []).length, 0);
@@ -8776,7 +8918,7 @@ function restoreAllChecks() {
                 <div class="cv-top"><div class="cv-badge" style="background:${esc(d.color)}">${esc(d.icon && d.icon.trim() ? d.icon : d.id)}</div><div class="cv-time">--:--</div></div>
                 <div class="cv-state"></div>
                 <div class="cv-dev" style="font-size:${size}px;color:${esc(c.nameColor || '#1f2937')};background:${esc(c.nameBg || '#fff')}">${esc(d.name)}</div>
-                ${multi ? `<div class="cv-wsname">${esc(w.name)}</div>` : ''}
+                ${multi ? `<div class="cv-wsname">${esc(wsTitle(w))}</div>` : ''}
             </div>`).join('');
     }
 
@@ -8817,14 +8959,14 @@ function restoreAllChecks() {
     function openWsChooser() {
         if (modal().querySelector('[data-k=ws]')) return;
         const list = wsList();
-        modal().innerHTML = `<div class="cv-modal" data-k="ws"><div class="cv-box"><h3>Выберите раздел</h3><div class="cv-list" style="padding:8px 16px 16px;display:flex;flex-direction:column;gap:10px">${list.map(w => `<button class="cv-btn" style="background:#4f46e5;color:#fff;font-size:1.15rem;padding:16px" data-ws="${esc(w.id)}">${esc(w.name)}</button>`).join('')}</div></div></div>`;
+        modal().innerHTML = `<div class="cv-modal" data-k="ws"><div class="cv-box"><h3>Выберите раздел</h3><div class="cv-list" style="padding:8px 16px 16px;display:flex;flex-direction:column;gap:10px">${list.map(w => `<button class="cv-btn" style="background:#4f46e5;color:#fff;font-size:1.15rem;padding:16px" data-ws="${esc(w.id)}">${esc(wsTitle(w))}</button>`).join('')}</div></div></div>`;
         modal().querySelectorAll('button[data-ws]').forEach(b => b.onclick = () => { ST.filter.ws = b.dataset.ws; saveFilter(); closeModal(); render(); });
     }
     const rented = ws => devices(ws).filter(d => inRent(rec(ws, 'timers', String(d.id))));
     function openPicker() {
         const ws = ST.filter.ws; if (!ws) { openWsChooser(); return; }
         ST.picker = new Set((ST.filter.sel[ws] || []).map(String));
-        const wname = (wsList().find(w => w.id === ws) || {}).name || '';
+        const wname = wsTitle(wsList().find(w => w.id === ws) || { id: ws, name: '' });
         modal().innerHTML = `<div class="cv-modal" data-k="pick"><div class="cv-box">
             <h3>Устройства: ${esc(wname)}</h3><div style=\"padding:0 16px 8px;color:#475569;font-size:.95rem\">Отметьте нужные устройства и нажмите «Сохранить». Если ничего не отмечено, будут показаны все.</div>
             <input class="cv-in" id="cvQ" type="text" placeholder="Поиск по названию или номеру" autocomplete="off">
