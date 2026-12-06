@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="viewport-fit=cover, width=device-width, initial-scale=1.0">
     <title>Панель таймеров: Smart Clean Log</title>
+    <script>window.__CLIENT_MODE = /^#client=/.test(location.hash); if (window.__CLIENT_MODE) document.documentElement.classList.add('client-mode');</script>
+    <style>html.client-mode body > *:not(#clientRoot):not(script):not(style){display:none !important}</style>
     <style>
         /* --- UTILITY CLASSES --- */
         body { margin: 0; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f3f4f6; }
@@ -1400,7 +1402,7 @@
         //  Первый раздел («main») хранится под прежними ключами - старые данные не теряются.
         // =====================================================================
         const WS_MASTER_KEY = 'app_workspaces_v1';
-        const WS_GLOBAL_KEYS = [WS_MASTER_KEY, 'app_admin_password_v1', 'app_ui_scale_v1', 'app_sync_config_v1']; // общие для всех разделов
+        const WS_GLOBAL_KEYS = [WS_MASTER_KEY, 'app_admin_password_v1', 'app_ui_scale_v1', 'app_sync_config_v1', 'app_client_cfg_v1']; // общие для всех разделов
         const WS_MAIN_ID = 'main';
         const __ls = { get: Storage.prototype.getItem, set: Storage.prototype.setItem, remove: Storage.prototype.removeItem };
         let workspaces = { list: [{ id: WS_MAIN_ID, name: 'Основной' }], active: WS_MAIN_ID };
@@ -1419,7 +1421,7 @@
             wsPrefix = wsPrefixFor(workspaces.active);
             const map = k => (wsPrefix && !WS_GLOBAL_KEYS.includes(k)) ? wsPrefix + k : k;
             Storage.prototype.getItem = function (k) { return __ls.get.call(this, this === localStorage ? map(k) : k); };
-            Storage.prototype.setItem = function (k, v) { const r = __ls.set.call(this, this === localStorage ? map(k) : k, v); if (this === localStorage && window.__fbHook) { try { window.__fbHook(k); } catch (e) {} } return r; };
+            Storage.prototype.setItem = function (k, v) { const r = __ls.set.call(this, this === localStorage ? map(k) : k, v); if (this === localStorage) { try { window.__fbHook && window.__fbHook(k); } catch (e) {} try { window.__mirrorHook && window.__mirrorHook(k); } catch (e) {} } return r; };
             Storage.prototype.removeItem = function (k) { return __ls.remove.call(this, this === localStorage ? map(k) : k); };
         })();
 
@@ -3747,6 +3749,8 @@
                         <div id="group-${idx}-content" class="group-content">
                             <label class="settings-label">Название категории:</label>
                             <input type="text" class="settings-input" value="${escapeHtmlText(g.name)}" id="g-${idx}-name">
+                            <label class="settings-label">Название устройства (видно только клиенту под таймером):</label>
+                            <input type="text" class="settings-input" value="${escapeHtmlText(g.deviceName || '')}" id="g-${idx}-devname" placeholder="например: Снегокат" maxlength="60">
 
                             <div class="switch-row">
                                 <span class="full-label">Категория активна (показывать на главном экране):</span>
@@ -4016,6 +4020,8 @@
                         <div id="group-${idx}-content" class="group-content">
                             <label class="settings-label">Название группы:</label>
                             <input type="text" class="settings-input" value="${g.name}" id="g-${idx}-name">
+                            <label class="settings-label">Название устройства (видно только клиенту под таймером):</label>
+                            <input type="text" class="settings-input" value="${escapeHtmlText(g.deviceName || '')}" id="g-${idx}-devname" placeholder="например: Снегокат" maxlength="60">
                             
                             <div class="switch-row">
                                 <span class="full-label">Группа активна (показывать на главном экране):</span>
@@ -4165,6 +4171,7 @@
             const html =
                 settingsCategoryHtml('sync', '☁ Синхронизация устройств', 'ссылка на базу Firebase, код комнаты и правила: все устройства работают как одно целое', syncSettingsHtml()) +
                 settingsCategoryHtml('devlog', '📜 История устройств', 'кто и когда заходил, действия, время в сети, фильтры', devlogSettingsHtml()) +
+                settingsCategoryHtml('client', '📱 Экран клиента', 'ссылка и QR для клиентов, кнопки-ссылки, фон, названия устройств', clientSettingsHtml()) +
                 settingsCategoryHtml('workspaces', '🗂 Разделы программы', 'названия разделов (например «Снегокаты» и «Плюшки»), у каждого свои настройки и статистика', workspacesSettingsHtml()) +
                 settingsCategoryHtml('transfer', '💾 Перенос настроек', 'выгрузить все настройки в файл и загрузить их на другом устройстве', transferSettingsHtml()) +
                 settingsCategoryHtml('screen', '🖥 Главный экран', 'что показывать на экране: часы и дата, ползунок масштаба, кнопки паузы и сводки', blkScreen) +
@@ -4296,6 +4303,8 @@
                 if(!nameEl) return; 
 
                 g.name = nameEl.value;
+                const devNameEl = document.getElementById(`g-${idx}-devname`);
+                if (devNameEl) g.deviceName = devNameEl.value.trim();
                 g.isActive = document.getElementById(`g-${idx}-active`).checked;
                 g.showSummaryButton = document.getElementById(`g-${idx}-show-summary`).checked;
                 g.timerColor = document.getElementById(`g-${idx}-timer-color`).value;
@@ -6868,6 +6877,7 @@ function restoreAllChecks() {
 
         // --- INIT ---
         document.addEventListener('DOMContentLoaded', () => {
+            if (window.__CLIENT_MODE) return;
             loadSettings();
             normalizeMotohoursSettings();
             initAppScale();
@@ -7095,6 +7105,7 @@ function restoreAllChecks() {
         unlimited: { sig: defSig },
         settings: { sig: defSig },
         workspaces: { sig: defSig },
+        clientcfg: { sig: defSig },
         timers: {
             store: o => { const c = { ...o }; delete c.isStatusOpen; return c; },
             sig: o => {
@@ -7247,12 +7258,17 @@ function restoreAllChecks() {
             __ls.set.call(localStorage, WS_MASTER_KEY, JSON.stringify(workspaces));
         }
     };
+    const CLIENT_UNIT = {
+        id: 'client', lk: () => 'app_client_cfg_v1', cols: ['clientcfg'], global: true,
+        read() { const o = { clientcfg: {} }; const c = pj(readRaw('app_client_cfg_v1'), null); if (c) o.clientcfg.main = c; return o; },
+        write(cols) { if (cols.clientcfg.main) writeRaw('app_client_cfg_v1', JSON.stringify(cols.clientcfg.main)); }
+    };
     const COUNTERS = [
         { name: 'checkId', get: () => parseInt(readRaw(STORAGE_KEY_CHECK_ID) || '0') || 0, set: v => writeRaw(STORAGE_KEY_CHECK_ID, String(v)) },
         { name: 'shiftCheckId', get: () => parseInt(readRaw(STORAGE_KEY_SHIFT_CHECK_ID) || '1') || 1, set: v => { writeRaw(STORAGE_KEY_SHIFT_CHECK_ID, String(v)); try { shiftCheckCounter = v; } catch (e) {} } }
     ];
     const WATCH = () => [STORAGE_KEY_SHIFT, STORAGE_KEY_SHIFT_HISTORY, STORAGE_KEY_DELETED_SHIFTS, STORAGE_KEY_DELETED_CHECKS, STORAGE_KEY_UNLIMITED,
-        STORAGE_KEY_SETTINGS, TIMER_STATE_STORAGE_KEY, STORAGE_KEY_STATS, STORAGE_KEY_CHECK_ID, STORAGE_KEY_SHIFT_CHECK_ID];
+        STORAGE_KEY_SETTINGS, TIMER_STATE_STORAGE_KEY, STORAGE_KEY_STATS, STORAGE_KEY_CHECK_ID, STORAGE_KEY_SHIFT_CHECK_ID, 'app_client_cfg_v1'];
 
     // ---------- Состояние ----------
     const S = {
@@ -7369,7 +7385,7 @@ function restoreAllChecks() {
 
     function scheduleRecon(ws) {
         clearTimeout(S.reconT[ws]);
-        S.reconT[ws] = setTimeout(() => { if (ws === '_global') reconUnit('_global', WS_UNIT, true); else reconAllActive(true); }, 10);
+        S.reconT[ws] = setTimeout(() => { if (ws === '_global') { reconUnit('_global', WS_UNIT, true); reconUnit('_global', CLIENT_UNIT, true); } else reconAllActive(true); }, 10);
     }
     function scheduleFlush(ms) {
         if (S.flushT) return;
@@ -7392,6 +7408,8 @@ function restoreAllChecks() {
         });
         reconCounters(ws);
         reconUnit('_global', WS_UNIT, force, needs);
+        const craw = readRaw('app_client_cfg_v1');
+        if (force || craw !== S.lastRaw.client) { S.lastRaw.client = craw; reconUnit('_global', CLIENT_UNIT, force, needs); }
         doRefresh(needs);
     }
 
@@ -7515,7 +7533,7 @@ function restoreAllChecks() {
                     const r = await fetch(wsUrl(ws) + '.json');
                     if (r.ok) { S.tree[ws] = (await r.json()) || {}; }
                 } catch (e) {}
-                if (ws === '_global') reconUnit('_global', WS_UNIT, true); else reconAllActive(true);
+                if (ws === '_global') { reconUnit('_global', WS_UNIT, true); reconUnit('_global', CLIENT_UNIT, true); } else reconAllActive(true);
             }
         }
     }
@@ -7591,7 +7609,9 @@ function restoreAllChecks() {
         window.saveWorkspaces = function () { orig(); if (S.on) scheduleFlush(40); };
     }
 
+    window.__syncApplying = () => S.applying;
     function start() {
+        if (window.__CLIENT_MODE) return;
         if (handleConnectHash()) return;
         cfg = loadCfg();
         if (!cfg.on || !cfg.url || !cfg.room) { setStatus('off'); return; }
@@ -8040,6 +8060,7 @@ function restoreAllChecks() {
 
     // ---------- Запуск ----------
     function init() {
+        if (window.__CLIENT_MODE) return;
         installWrappers();
         if (!window.getDeviceName()) showGate(); else startSession();
         setInterval(() => heartbeat(false), HB_MS);
@@ -8053,6 +8074,665 @@ function restoreAllChecks() {
     }
     window.__devlog = { get log() { return LOG; }, get cur() { return cur; } };
     document.addEventListener('DOMContentLoaded', () => { try { init(); } catch (e) { console.error('devlog init', e); } });
+})();
+
+    </script>
+    <script id="clientmirror">
+/* =====================================================================
+   📱 ЭКРАН КЛИЕНТА: настройки + публикация данных (сторона владельца)
+   - клиент читает ОТДЕЛЬНУЮ «публичную комнату» с урезанными данными (таймеры, названия устройств);
+   - чеки, деньги, сотрудники, история в неё не попадают; рабочая комната остаётся закрытой;
+   - комплекты «иконка + кнопка со ссылкой» (до 10) с настраиваемым свечением.
+   ===================================================================== */
+(function () {
+    'use strict';
+
+    const CKEY = 'app_client_cfg_v1', MAXKITS = 10;
+    const enc = encodeURIComponent;
+    const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const rnd = (n) => Array.from({ length: n }, () => 'abcdefghijkmnpqrstuvwxyz23456789'[Math.floor(Math.random() * 32)]).join('');
+    const clone = o => JSON.parse(JSON.stringify(o));
+    const okUrl = u => /^https?:\/\/[^\s]+$/i.test(String(u || '').trim());
+
+    const FONTS = [
+        ["'Segoe UI', Roboto, Arial, sans-serif", 'Обычный'], ["Georgia, 'Times New Roman', serif", 'С засечками'],
+        ["'Courier New', monospace", 'Моноширинный'], ["Impact, 'Arial Black', sans-serif", 'Жирный (Impact)'],
+        ["'Trebuchet MS', sans-serif", 'Trebuchet'], ["Verdana, sans-serif", 'Verdana'],
+        ["'Comic Sans MS', 'Comic Neue', cursive", 'Рукописный'], ["'Brush Script MT', cursive", 'Каллиграфия']
+    ];
+    const GLOW = [['rainbow', '🌈 Радуга по кругу'], ['run', '✨ Бегущий огонёк (один цвет)'], ['pulse', '💓 Пульсация свечения'], ['blink', '⚡ Мигание контура']];
+
+    // ---------- Общие стили (клиентский экран и предпросмотр) ----------
+    const css = `
+    .cv-kit{display:inline-flex;flex-direction:column;align-items:center;gap:8px;text-decoration:none;margin:6px 10px}
+    .cv-ico-def{display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-family:Arial,sans-serif;box-shadow:0 3px 8px rgba(0,0,0,.25)}
+    .cv-glow{position:relative;display:inline-block;border-radius:var(--gr,17px);padding:var(--gw,3px);overflow:hidden;isolation:isolate;background:var(--gc,#22c55e)}
+    .cv-glow.gm-off{padding:0;overflow:visible;background:none}
+    .cv-sub{position:relative;display:block;padding:.55em 1.3em;text-align:center;white-space:nowrap;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+    .cv-glow.gm-run,.cv-glow.gm-rainbow{background:#111}
+    .cv-glow.gm-run::before,.cv-glow.gm-rainbow::before{content:'';position:absolute;left:50%;top:50%;width:320%;aspect-ratio:1/1;translate:-50% -50%;z-index:-1;animation:cvspin var(--gs,3s) linear infinite}
+    .cv-glow.gm-rainbow::before{background:conic-gradient(#ff0040,#ff8a00,#ffe600,#38ff3c,#00e5ff,#2979ff,#c400ff,#ff0040)}
+    .cv-glow.gm-run::before{background:conic-gradient(from 0deg,transparent 0 55%,var(--gc,#22c55e) 85%,#fff 100%)}
+    @keyframes cvspin{to{transform:rotate(360deg)}}
+    .cv-glow.gm-pulse{animation:cvpulse var(--gs,2s) ease-in-out infinite}
+    @keyframes cvpulse{0%,100%{box-shadow:0 0 3px var(--gc),0 0 8px var(--gc);filter:brightness(.95)}50%{box-shadow:0 0 14px 3px var(--gc),0 0 30px 8px var(--gc);filter:brightness(1.15)}}
+    .cv-glow.gm-blink{animation:cvblink var(--gs,1.2s) ease-in-out infinite}
+    @keyframes cvblink{0%,100%{background:var(--gc);box-shadow:0 0 12px var(--gc)}50%{background:transparent;box-shadow:none}}
+    @media (prefers-reduced-motion:reduce){.cv-glow::before,.cv-glow{animation-duration:12s !important}}
+    `;
+    const st = document.createElement('style'); st.id = 'cvCss'; st.textContent = css;
+    document.head.appendChild(st);
+
+    // Комплект «иконка + кнопка» (общий для настроек и клиентского экрана)
+    window.cvKitHtml = function (k, linkable) {
+        const link = linkable && okUrl(k.url) ? ' href="' + esc(k.url.trim()) + '" target="_blank" rel="noopener noreferrer"' : '';
+        const tag = link ? 'a' : 'div';
+        const sz = Math.max(24, Math.min(160, +k.iconSize || 56));
+        const ico = k.icon
+            ? `<img src="${esc(k.icon)}" alt="" style="width:${sz}px;height:${sz}px;object-fit:contain;border-radius:${Math.round(sz * .22)}px;display:block">`
+            : `<div class="cv-ico-def" style="width:${sz}px;height:${sz}px;border-radius:${Math.round(sz * .22)}px;font-size:${Math.round(sz * .34)}px;background:${esc(k.btnColor)}">${esc((k.title || '').slice(0, 3).toUpperCase())}</div>`;
+        const thick = Math.max(1, Math.min(10, +k.thick || 3)), rad = Math.max(0, Math.min(40, +k.radius || 14));
+        const gl = k.glow ? 'gm-' + (['rainbow', 'run', 'pulse', 'blink'].includes(k.glowType) ? k.glowType : 'pulse') : 'gm-off';
+        const gst = `--gc:${esc(k.glowColor)};--gs:${Math.max(.3, +k.speed || 3)}s;--gw:${thick}px;--gr:${rad + thick}px`;
+        const btn = `font:700 ${Math.max(10, +k.size || 18)}px ${k.font || FONTS[0][0]};background:${k.btnColor};color:${k.textColor};border-radius:${rad}px`;
+        return `<${tag} class="cv-kit"${link}>${ico}<div class="cv-glow ${gl}" style="${esc(gst)}"><span class="cv-sub" style="${esc(btn)}">${esc(k.text || 'Подписаться')}</span></div></${tag}>`;
+    };
+
+    // ---------- Настройки клиентского экрана ----------
+    function defKit(title, color) {
+        return { id: 'k' + rnd(5), title, icon: '', iconSize: 56, url: '', text: 'Подписаться', textColor: '#ffffff', btnColor: color, size: 18, font: FONTS[0][0], radius: 14, glow: true, glowType: 'rainbow', glowColor: '#22c55e', speed: 3, thick: 3 };
+    }
+    function defCfg() {
+        return { on: false, pubRoom: 'c' + rnd(12), nameSize: 18, nameColor: '#1f2937', nameBg: '#ffffff', bg: { color: '#eef2ff', img: '', url: '', opacity: 60 }, kits: [defKit('VK', '#0077FF'), defKit('MAX', '#7B3FF2')] };
+    }
+    function loadCfg() {
+        let c = null;
+        try { c = JSON.parse(__ls.get.call(localStorage, CKEY) || 'null'); } catch (e) {}
+        const d = defCfg();
+        if (!c || typeof c !== 'object') return d;
+        const out = Object.assign(d, c);
+        out.bg = Object.assign(d.bg, c.bg || {});
+        out.kits = Array.isArray(c.kits) ? c.kits.map(k => Object.assign(defKit('', '#2563eb'), k)) : d.kits;
+        if (!/^[A-Za-z0-9_-]{6,60}$/.test(out.pubRoom || '')) out.pubRoom = d.pubRoom;
+        return out;
+    }
+    window.cvLoadCfg = loadCfg;
+    const ident = () => (window.syncIdentity ? window.syncIdentity() : { on: false, url: '', room: '', dev: '' });
+    window.cvClientLink = function (cfg) {
+        const id = ident();
+        if (!id.on) return '';
+        const b64 = btoa(unescape(encodeURIComponent(JSON.stringify({ u: id.url, r: (cfg || loadCfg()).pubRoom })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const base = (location.protocol === 'http:' || location.protocol === 'https:') ? location.origin + location.pathname : 'https://ВАШ-САЙТ/';
+        return base + '#client=' + b64;
+    };
+
+    let D = null;    // черновик настроек
+    const $ = id => document.getElementById(id);
+    const rangeRow = (label, id, min, max, step, val, on) =>
+        `<label class="settings-label">${label}: <b id="${id}-v">${val}</b></label><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}" style="width:100%" oninput="document.getElementById('${id}-v').textContent=this.value;${on}">`;
+
+    function kitHtml(k, i) {
+        const fo = FONTS.map(f => `<option value="${esc(f[0])}" ${f[0] === k.font ? 'selected' : ''}>${f[1]}</option>`).join('');
+        const go = GLOW.map(g => `<option value="${g[0]}" ${g[0] === k.glowType ? 'selected' : ''}>${g[1]}</option>`).join('');
+        const inp = 'class="settings-input" style="margin-bottom:.35rem;"';
+        const isUrl = /^https?:/i.test(k.icon || '');
+        return `<div style="border:2px solid #5eead4;border-radius:12px;padding:10px;margin:.6rem 0;background:#fff;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><b>Комплект ${i + 1}</b>
+              <button class="settings-action-btn" style="width:auto;margin:0;padding:.3rem .8rem;background:#dc2626;color:#fff;" onclick="cvsDelKit(${i})">🗑 Удалить</button></div>
+            <div id="cvs-prev-${i}" style="text-align:center;padding:10px;background:#e2e8f0;border-radius:10px;margin:.5rem 0;">${window.cvKitHtml(k, false)}</div>
+            <label class="settings-label">Название комплекта (для вас; также буквы на иконке по умолчанию):</label>
+            <input type="text" ${inp} value="${esc(k.title)}" oninput="cvsKit(${i},'title',this.value)">
+            <label class="settings-label">Иконка: загрузить с устройства</label>
+            <input type="file" accept="image/*" ${inp} onchange="cvsKitIcon(${i},this)">
+            <label class="settings-label">или ссылка на изображение:</label>
+            <input type="text" ${inp} placeholder="https://..." value="${isUrl ? esc(k.icon) : ''}" onchange="cvsKit(${i},'icon',this.value.trim());cvsRenderKits()">
+            <button class="settings-action-btn" style="background:#64748b;color:#fff;" onclick="cvsKit(${i},'icon','');cvsRenderKits()">Убрать иконку (будут буквы)</button>
+            ${rangeRow('Размер иконки, px', 'cvs-is-' + i, 32, 120, 2, k.iconSize, `cvsKit(${i},'iconSize',+this.value)`)}
+            <label class="settings-label">Ссылка (откроется в новом окне по нажатию на кнопку и иконку):</label>
+            <input type="text" ${inp} placeholder="https://vk.com/..." value="${esc(k.url)}" oninput="cvsKit(${i},'url',this.value.trim())">
+            <label class="settings-label">Текст кнопки:</label>
+            <input type="text" ${inp} maxlength="30" value="${esc(k.text)}" oninput="cvsKit(${i},'text',this.value)">
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <div><label class="settings-label">Цвет текста</label><input type="color" value="${esc(k.textColor)}" oninput="cvsKit(${i},'textColor',this.value)"></div>
+              <div><label class="settings-label">Цвет кнопки</label><input type="color" value="${esc(k.btnColor)}" oninput="cvsKit(${i},'btnColor',this.value)"></div>
+            </div>
+            ${rangeRow('Размер текста, px', 'cvs-ts-' + i, 12, 40, 1, k.size, `cvsKit(${i},'size',+this.value)`)}
+            ${rangeRow('Скругление кнопки, px', 'cvs-rd-' + i, 0, 30, 1, k.radius, `cvsKit(${i},'radius',+this.value)`)}
+            <label class="settings-label">Шрифт:</label>
+            <select ${inp} onchange="cvsKit(${i},'font',this.value)">${fo}</select>
+            <div class="switch-row"><span class="full-label">Свечение кнопки:</span>
+              <label class="switch"><input type="checkbox" ${k.glow ? 'checked' : ''} onchange="cvsKit(${i},'glow',this.checked)"><span class="slider"></span></label></div>
+            <label class="settings-label">Вид свечения:</label>
+            <select ${inp} onchange="cvsKit(${i},'glowType',this.value)">${go}</select>
+            <div><label class="settings-label">Цвет свечения (для радуги не нужен)</label><input type="color" value="${esc(k.glowColor)}" oninput="cvsKit(${i},'glowColor',this.value)"></div>
+            ${rangeRow('Время одного цикла, сек (меньше = чаще мигает)', 'cvs-sp-' + i, 0.4, 8, 0.1, k.speed, `cvsKit(${i},'speed',+this.value)`)}
+            ${rangeRow('Толщина контура, px', 'cvs-th-' + i, 1, 8, 1, k.thick, `cvsKit(${i},'thick',+this.value)`)}
+        </div>`;
+    }
+    window.cvsRenderKits = function () {
+        const el = $('cvs-kits'); if (!el) return;
+        el.innerHTML = D.kits.map(kitHtml).join('') || '<div style="color:#6b7280;">Комплектов нет.</div>';
+        const add = $('cvs-addkit'); if (add) add.style.display = D.kits.length >= MAXKITS ? 'none' : '';
+        const cnt = $('cvs-kitcount'); if (cnt) cnt.textContent = D.kits.length + ' из ' + MAXKITS;
+    };
+    window.cvsKit = function (i, key, v) {
+        if (!D.kits[i]) return;
+        D.kits[i][key] = v;
+        const p = $('cvs-prev-' + i); if (p) p.innerHTML = window.cvKitHtml(D.kits[i], false);
+    };
+    window.cvsAddKit = function () { if (D.kits.length >= MAXKITS) return; D.kits.push(defKit('Ссылка', '#0ea5e9')); window.cvsRenderKits(); };
+    window.cvsDelKit = function (i) { if (confirm('Удалить комплект ' + (i + 1) + '?')) { D.kits.splice(i, 1); window.cvsRenderKits(); } };
+    function readImage(file, max, mime, q) {
+        return new Promise((res, rej) => {
+            const fr = new FileReader();
+            fr.onerror = rej;
+            fr.onload = () => {
+                const img = new Image();
+                img.onerror = rej;
+                img.onload = () => {
+                    const sc = Math.min(1, max / Math.max(img.width, img.height));
+                    const c = document.createElement('canvas');
+                    c.width = Math.max(1, Math.round(img.width * sc)); c.height = Math.max(1, Math.round(img.height * sc));
+                    const x = c.getContext('2d');
+                    if (mime === 'image/jpeg') { x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); }
+                    x.drawImage(img, 0, 0, c.width, c.height);
+                    res(c.toDataURL(mime, q));
+                };
+                img.src = fr.result;
+            };
+            fr.readAsDataURL(file);
+        });
+    }
+    window.cvsKitIcon = async function (i, input) {
+        const f = input.files && input.files[0]; if (!f) return;
+        try { D.kits[i].icon = await readImage(f, 160, 'image/png'); window.cvsRenderKits(); }
+        catch (e) { alert('Не удалось прочитать изображение.'); }
+    };
+    window.cvsBgFile = async function (input) {
+        const f = input.files && input.files[0]; if (!f) return;
+        try { D.bg.img = await readImage(f, 1280, 'image/jpeg', 0.72); D.bg.url = ''; cvsBgPrev(); }
+        catch (e) { alert('Не удалось прочитать изображение.'); }
+    };
+    function bgInner() {
+        const src = D.bg.img || D.bg.url;
+        return src ? `<div style="height:100%;background:url('${esc(src)}') center/cover;opacity:${D.bg.opacity / 100}"></div>` : '';
+    }
+    function cvsBgPrev() {
+        const p = $('cvs-bgprev'); if (!p) return;
+        p.style.background = D.bg.color;
+        p.innerHTML = bgInner();
+    }
+    window.cvsSet = function (k, v) {
+        if (k === 'bg.opacity') D.bg.opacity = +v; else if (k === 'bg.color') D.bg.color = v; else if (k === 'bg.url') { D.bg.url = v.trim(); if (v.trim()) D.bg.img = ''; } else D[k] = v;
+        if (k === 'pubRoom') { const l = $('cvs-link'); if (l) l.value = window.cvClientLink(D); }
+        if (k.startsWith('bg.')) cvsBgPrev();
+        const pv = $('cvs-nameprev'); if (pv) { pv.style.fontSize = D.nameSize + 'px'; pv.style.color = D.nameColor; pv.style.background = D.nameBg; }
+    };
+    window.cvsBgClear = function () { D.bg.img = ''; D.bg.url = ''; const u = $('cvs-bgurl'); if (u) u.value = ''; cvsBgPrev(); };
+    window.cvsNewCode = function () {
+        if (!confirm('Создать новый код для клиентов? Старые QR-коды и ссылки перестанут показывать таймеры, нужно будет заново сделать QR.')) return;
+        D.pubRoom = 'c' + rnd(12); $('cvs-room').value = D.pubRoom; window.cvsSet('pubRoom', D.pubRoom);
+    };
+    window.cvsCopyLink = function () {
+        const l = window.cvClientLink(D);
+        if (!l) { alert('Сначала включите и сохраните подключение к базе (раздел ☁ Синхронизация).'); return; }
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(l).then(() => alert('Ссылка скопирована. Сделайте из неё QR-код.')).catch(() => prompt('Скопируйте ссылку:', l));
+        else prompt('Скопируйте ссылку:', l);
+    };
+    window.cvsSave = function () {
+        if (!/^[A-Za-z0-9_-]{6,60}$/.test(D.pubRoom || '')) { alert('Код для клиентов: латиница, цифры, - и _, от 6 знаков.'); return; }
+        const id = ident();
+        if (id.on && D.pubRoom === id.room) { alert('Код для клиентов не должен совпадать с кодом рабочей комнаты. Нажмите «Новый код».'); return; }
+        for (let i = 0; i < D.kits.length; i++) {
+            const u = (D.kits[i].url || '').trim();
+            if (u && !okUrl(u)) { alert('Комплект ' + (i + 1) + ': ссылка должна начинаться с http:// или https://'); return; }
+        }
+        try { localStorage.setItem(CKEY, JSON.stringify(D)); }
+        catch (e) { alert('Не хватило места на устройстве. Уменьшите изображения или удалите лишние.'); return; }
+        mirrorActive(true);
+        alert('Настройки экрана клиента сохранены' + (D.on ? ' и публикуются.' : '. Публикация выключена (включите переключатель вверху).'));
+    };
+    window.cvsPublishAll = async function () {
+        const s = $('cvs-status'); if (s) s.textContent = 'Публикую…';
+        await mirrorActive(true); await mirrorOthers(true);
+        if (s) s.textContent = M.status || 'Готово.';
+    };
+
+    window.clientSettingsHtml = function () {
+        D = clone(loadCfg());
+        const id = ident();
+        const inp = 'class="settings-input" style="margin-bottom:.35rem;"';
+        const setup = `<div style="font-size:.9rem;color:#134e4a;margin-bottom:.8rem;font-weight:600;">Страница для клиентов (по ссылке или QR-коду): клиент видит выбранные таймеры, но без кнопок. Сюда входит всё, что настраивается для клиента.</div>`;
+        const warn = id.on ? '' : `<div style="color:#b91c1c;font-weight:700;margin-bottom:.5rem;">Сначала включите синхронизацию (раздел «☁ Синхронизация устройств»): страница клиента получает данные через облако.</div>`;
+        return `<div class="settings-group" style="border-color:#5eead4;background:#f0fdfa;">
+            ${setup}${warn}
+            <div style="font-weight:800;color:#0f766e;margin:.4rem 0;">1. Публикация и ссылка</div>
+            <div class="switch-row"><span class="full-label">Публиковать данные для клиентов:</span>
+              <label class="switch"><input type="checkbox" id="cvs-on" ${D.on ? 'checked' : ''} onchange="cvsSet('on',this.checked)"><span class="slider"></span></label></div>
+            <label class="settings-label">Код для клиентов (отдельная публичная комната, не равна рабочему коду):</label>
+            <input type="text" id="cvs-room" ${inp} value="${esc(D.pubRoom)}" onchange="cvsSet('pubRoom',this.value.replace(/[^A-Za-z0-9_-]/g,''))">
+            <button class="settings-action-btn" style="background:#64748b;color:#fff;" onclick="cvsNewCode()">🔄 Новый код</button>
+            <label class="settings-label">Ссылка для клиентов (из неё сделайте QR-код):</label>
+            <input type="text" id="cvs-link" ${inp} readonly value="${esc(window.cvClientLink(D))}">
+            <button class="settings-action-btn" style="background:#0891b2;color:#fff;" onclick="cvsCopyLink()">📋 Скопировать ссылку</button>
+            <button class="settings-action-btn" style="background:#059669;color:#fff;" onclick="cvsPublishAll()">📡 Опубликовать все разделы сейчас</button>
+            <div id="cvs-status" style="font-size:.85rem;font-weight:600;color:#134e4a;margin:.3rem 0;"></div>
+            <div style="font-size:.8rem;color:#475569;">В публичную комнату попадают только названия, состояние таймеров и оформление. Чеки, цены, сотрудники и история туда не отправляются. Рабочая комната остаётся закрытой.</div>
+
+            <div style="font-weight:800;color:#0f766e;margin:1rem 0 .4rem;">2. Название устройства под таймером</div>
+            <div style="font-size:.85rem;color:#475569;">Само название вы вписываете в настройках каждой группы (поле «Название устройства»). Здесь размер и вид.</div>
+            ${rangeRow('Размер текста, px', 'cvs-ns', 12, 60, 1, D.nameSize, `cvsSet('nameSize',+this.value)`)}
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <div><label class="settings-label">Цвет текста</label><input type="color" value="${esc(D.nameColor)}" oninput="cvsSet('nameColor',this.value)"></div>
+              <div><label class="settings-label">Цвет окошка</label><input type="color" value="${esc(D.nameBg)}" oninput="cvsSet('nameBg',this.value)"></div>
+            </div>
+            <div style="margin:.5rem 0;"><span id="cvs-nameprev" style="display:inline-block;padding:.35em .7em;border-radius:.6em;font-weight:700;font-size:${D.nameSize}px;color:${esc(D.nameColor)};background:${esc(D.nameBg)};box-shadow:0 1px 4px rgba(0,0,0,.2);">Снегокат (пример)</span></div>
+            <div style="font-size:.8rem;color:#475569;">Окошко растёт вместе с текстом.</div>
+
+            <div style="font-weight:800;color:#0f766e;margin:1rem 0 .4rem;">3. Фон экрана клиента</div>
+            <div id="cvs-bgprev" style="height:110px;border-radius:10px;overflow:hidden;border:2px solid #cbd5e1;background:${esc(D.bg.color)};">${bgInner()}</div>
+            <div><label class="settings-label">Цвет фона</label><input type="color" value="${esc(D.bg.color)}" oninput="cvsSet('bg.color',this.value)"></div>
+            <label class="settings-label">Изображение с устройства:</label>
+            <input type="file" accept="image/*" ${inp} onchange="cvsBgFile(this)">
+            <label class="settings-label">или ссылка на изображение:</label>
+            <input type="text" id="cvs-bgurl" ${inp} placeholder="https://..." value="${esc(D.bg.url)}" onchange="cvsSet('bg.url',this.value)">
+            ${rangeRow('Непрозрачность изображения, %', 'cvs-bo', 0, 100, 1, D.bg.opacity, `cvsSet('bg.opacity',this.value)`)}
+            <button class="settings-action-btn" style="background:#64748b;color:#fff;" onclick="cvsBgClear()">Убрать изображение</button>
+
+            <div style="font-weight:800;color:#0f766e;margin:1rem 0 .4rem;">4. Ссылки клиента: иконки и кнопки <span id="cvs-kitcount" style="font-weight:600;color:#475569;">${D.kits.length} из ${MAXKITS}</span></div>
+            <div style="font-size:.85rem;color:#475569;">Каждый комплект: иконка сверху и кнопка со ссылкой под ней. Иконки идут слева направо. Комплект без ссылки клиенту не показывается.</div>
+            <div id="cvs-kits">${D.kits.map(kitHtml).join('')}</div>
+            <button class="settings-action-btn" id="cvs-addkit" style="background:#0d9488;color:#fff;${D.kits.length >= MAXKITS ? 'display:none;' : ''}" onclick="cvsAddKit()">➕ Добавить комплект</button>
+
+            <button class="settings-action-btn" style="background:#2563eb;color:#fff;font-size:1.05rem;margin-top:1rem;" onclick="cvsSave()">💾 Сохранить настройки экрана клиента</button>
+        </div>
+        `;
+    };
+
+    // ---------- Публикация (зеркало) для клиентов ----------
+    const M = { sig: {}, rev: 0, timer: null, busy: false, again: false, status: '' };
+    const nextRev = () => { M.rev = Math.max(Date.now(), M.rev + 1); return M.rev; };
+    const canon = x => { if (x === null || typeof x !== 'object') return JSON.stringify(x); if (Array.isArray(x)) return '[' + x.map(canon).join(',') + ']'; return '{' + Object.keys(x).sort().filter(k => x[k] !== undefined).map(k => JSON.stringify(k) + ':' + canon(x[k])).join(',') + '}'; };
+    function active() { const c = loadCfg(), id = ident(); return (c.on && id.on && c.pubRoom && c.pubRoom !== id.room) ? { c, id } : null; }
+    function sanTimer(t) {
+        const s = t.session || {}; const run = !!t.isRunning && !t.isFixedPayment;
+        let busy = 0;
+        if (t.isUnlimitedCard) { try { busy = unlimitedRentals.filter(r => r.cardId == t.id).length; } catch (e) {} }
+        return { id: t.id, run, e0: Math.max(0, Math.round(t.elapsedTime || 0)), w: Date.now(), ms: (t.config && t.config.MS) || 0,
+            wy: t.baseConfig ? t.baseConfig.WARN_YELLOW : 5, wr: t.baseConfig ? t.baseConfig.WARN_RED : 2, ot: t.overtimeEnabled !== false, inf: !!t.isInfinity,
+            fix: !!t.isFixedPayment, unl: !!t.isUnlimitedCard, busy, started: !!s.startTime, paused: !t.isRunning && !!s.pauseStart };
+    }
+    function sanSaved(s) {   // из сохранённого состояния (раздел, который сейчас не открыт)
+        const now = Date.now(); const run = !!s.isRunning && !s.isFixedPayment;
+        const e = (s.elapsedTime || 0) + (run && s.lastStartTime ? Math.max(0, now - s.lastStartTime) : 0);
+        const ss = s.session || {}; const bc = s.baseConfig || {};
+        return { id: s.id, run, e0: Math.round(e), w: now, ms: (s.config && s.config.MS) || 0, wy: bc.WARN_YELLOW != null ? bc.WARN_YELLOW : 5, wr: bc.WARN_RED != null ? bc.WARN_RED : 2,
+            ot: s.overtimeEnabled !== false, inf: !!s.isInfinity, fix: !!s.isFixedPayment, unl: !!s.isUnlimitedCard, busy: 0, started: !!ss.startTime, paused: !s.isRunning && !!ss.pauseStart };
+    }
+    function sanCs(settings) {
+        return { groups: ((settings && settings.groups) || []).filter(g => g.isActive !== false).map(g => ({ n: g.name || '', d: (g.deviceName || '').trim(), ids: g.ids || [], c: g.timerColor || '#2563eb', ic: g.timerIcon || '', u: g.timeMode === 'unlimited' })) };
+    }
+    function timerSig(o) { const c = Object.assign({}, o); const run = c.run; const n = run ? c.w - c.e0 : null; delete c.w; if (run) delete c.e0; return { s: canon(c), n }; }
+    const sameSig = (a, b) => a && b && a.s === b.s && ((a.n === null && b.n === null) || (a.n !== null && b.n !== null && Math.abs(a.n - b.n) <= 2500));
+
+    async function putRec(a, ws, col, key, obj) {
+        const url = `${a.id.url}/rooms/${enc(a.c.pubRoom)}/${enc(ws)}/records/${col}/${enc(key)}.json?print=silent`;
+        const r = await fetch(url, { method: 'PUT', body: JSON.stringify({ j: JSON.stringify(obj), _rev: nextRev(), _by: 'm' }) });
+        return r.ok;
+    }
+    async function runJobs(jobs, a) {
+        let i = 0, fails = 0;
+        const worker = async () => { while (i < jobs.length) { const j = jobs[i++]; try { if (await putRec(a, j.ws, j.col, j.key, j.obj)) M.sig[j.path] = j.sig; else fails++; } catch (e) { fails++; } } };
+        await Promise.all([worker(), worker(), worker(), worker()]);
+        return fails;
+    }
+    function queue(jobs, ws, col, key, obj, force) {
+        const path = ws + '/' + col + '/' + key;
+        const sig = col === 'timers' ? timerSig(obj) : { s: canon(obj), n: null };
+        if (!force && sameSig(M.sig[path], sig)) return;
+        jobs.push({ ws, col, key, obj, sig, path });
+    }
+    async function mirrorActive(force) {
+        const a = active(); if (!a) return;
+        if (M.busy) { M.again = true; return; }
+        M.busy = true;
+        try {
+            const ws = workspaces.active, jobs = [];
+            queue(jobs, ws, 'cs', 'main', sanCs(appSettings), force);
+            timers.forEach(t => queue(jobs, ws, 'timers', String(t.id), sanTimer(t), force));
+            queue(jobs, '_global', 'workspaces', 'list', { list: workspaces.list.map(w => ({ id: w.id, name: w.name })) }, force);
+            const pub = Object.assign({}, loadCfg()); delete pub.pubRoom; delete pub.on;
+            queue(jobs, '_global', 'clientcfg', 'main', pub, force);
+            if (jobs.length) { const f = await runJobs(jobs, a); M.status = f ? 'Часть данных не отправилась (нет связи?).' : 'Опубликовано: ' + new Date().toLocaleTimeString(); }
+        } catch (e) { M.status = 'Ошибка публикации'; }
+        finally { M.busy = false; if (M.again) { M.again = false; schedule(); } }
+    }
+    async function mirrorOthers(force) {
+        const a = active(); if (!a) return;
+        const last = +(__ls.get.call(localStorage, 'app_client_pub_ts') || 0);
+        if (!force && Date.now() - last < 600000) return;
+        __ls.set.call(localStorage, 'app_client_pub_ts', String(Date.now()));
+        const jobs = [];
+        for (const w of workspaces.list) {
+            if (w.id === workspaces.active) continue;
+            const base = `${a.id.url}/rooms/${enc(a.id.room)}/${enc(w.id)}/records`;
+            try {
+                const [rt, rs] = await Promise.all([fetch(base + '/timers.json'), fetch(base + '/settings/main.json')]);
+                const tm = rt.ok ? (await rt.json()) || {} : {}, sm = rs.ok ? await rs.json() : null;
+                if (sm && sm.j) queue(jobs, w.id, 'cs', 'main', sanCs(JSON.parse(sm.j)), force);
+                Object.keys(tm).forEach(k => { const rec = tm[k]; if (rec && rec.j && !rec._del) { try { queue(jobs, w.id, 'timers', k, sanSaved(JSON.parse(rec.j)), true); } catch (e) {} } });
+            } catch (e) {}
+        }
+        if (jobs.length) { const f = await runJobs(jobs, a); M.status = f ? 'Часть разделов не отправилась.' : 'Все разделы опубликованы: ' + new Date().toLocaleTimeString(); }
+    }
+    function schedule() { if (M.timer) return; M.timer = setTimeout(() => { M.timer = null; mirrorActive(false); }, 350); }
+    window.__mirrorHook = function (lk) {
+        if (window.__CLIENT_MODE) return;
+        if (window.__syncApplying && window.__syncApplying()) return;
+        try { if ([STORAGE_KEY_SETTINGS, TIMER_STATE_STORAGE_KEY, STORAGE_KEY_UNLIMITED, CKEY].includes(lk)) schedule(); } catch (e) {}
+    };
+    if (typeof saveWorkspaces === 'function') { const o = window.saveWorkspaces; window.saveWorkspaces = function () { o(); schedule(); }; }
+    document.addEventListener('DOMContentLoaded', () => {
+        if (window.__CLIENT_MODE) return;
+        setTimeout(() => { mirrorActive(true).then(() => mirrorOthers(false)); }, 2500);
+    });
+})();
+
+    </script>
+    <script id="clientview">
+/* =====================================================================
+   👥 ЭКРАН КЛИЕНТА (открывается по ссылке/QR вида  .../#client=...)
+   Только просмотр: без кнопок управления. Данные берутся из публичной комнаты.
+   ===================================================================== */
+(function () {
+    'use strict';
+    if (!window.__CLIENT_MODE) return;
+
+    const FKEY = 'app_client_filter_v1';
+    const enc = encodeURIComponent;
+    const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const p2 = n => String(n).padStart(2, '0');
+    const okUrl = u => /^https?:\/\/[^\s]+$/i.test(String(u || '').trim());
+    const rawGet = k => { try { return __ls.get.call(localStorage, k); } catch (e) { return null; } };
+    const rawSet = (k, v) => { try { __ls.set.call(localStorage, k, v); } catch (e) {} };
+
+    // ---------- Подключение из ссылки ----------
+    function parseHash() {
+        const m = /^#client=(.+)$/.exec(location.hash || '');
+        if (!m) return null;
+        try {
+            const o = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, '+').replace(/_/g, '/')))));
+            if (/^https?:\/\//i.test(o.u) && /^[A-Za-z0-9_-]{4,60}$/.test(o.r)) return { base: o.u.replace(/\/+$/, ''), room: o.r };
+        } catch (e) {}
+        return null;
+    }
+    const CONN = parseHash();
+
+    // ---------- Состояние ----------
+    const ST = { trees: {}, es: {}, filter: { ws: null, sel: {} }, offline: false, picker: null, lastRender: 0 };
+    try { const f = JSON.parse(rawGet(FKEY) || 'null'); if (f && typeof f === 'object') ST.filter = { ws: f.ws || null, sel: f.sel && typeof f.sel === 'object' ? f.sel : {} }; } catch (e) {}
+    const saveFilter = () => rawSet(FKEY, JSON.stringify(ST.filter));
+    const CACHE = new Map();
+    function rec(ws, col, key) {
+        const t = ST.trees[ws]; const r = t && t.records && t.records[col] && t.records[col][key];
+        if (!r || r._del || typeof r.j !== 'string') return null;
+        const ck = ws + '|' + col + '|' + key, c = CACHE.get(ck);
+        if (c && c.j === r.j) return c.o;
+        try { const o = JSON.parse(r.j); CACHE.set(ck, { j: r.j, o }); return o; } catch (e) { return null; }
+    }
+    const wsList = () => { const l = rec('_global', 'workspaces', 'list'); return (l && Array.isArray(l.list)) ? l.list : []; };
+    const cfg = () => rec('_global', 'clientcfg', 'main') || { kits: [], bg: {}, nameSize: 18, nameColor: '#1f2937', nameBg: '#ffffff' };
+    const cleanName = n => String(n || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+    function devices(ws) {
+        const cs = rec(ws, 'cs', 'main'); const out = [], seen = new Set();
+        if (!cs) return out;
+        (cs.groups || []).forEach(g => (g.ids || []).forEach(id => {
+            if (seen.has(id)) return; seen.add(id);
+            out.push({ ws, id, gname: g.n || '', name: g.d || cleanName(g.n) || ('Устройство ' + id), color: g.c || '#2563eb', icon: g.ic || '', unl: !!g.u });
+        }));
+        return out;
+    }
+
+    // ---------- Потоки данных ----------
+    function setAt(root, path, data, merge) {
+        const seg = path.split('/').filter(Boolean);
+        if (!seg.length) return merge ? Object.assign(root, data || {}) : (data || {});
+        let o = root;
+        for (let i = 0; i < seg.length - 1; i++) { if (typeof o[seg[i]] !== 'object' || o[seg[i]] === null) o[seg[i]] = {}; o = o[seg[i]]; }
+        const last = seg[seg.length - 1];
+        if (merge && data && typeof data === 'object') {
+            if (typeof o[last] !== 'object' || o[last] === null) o[last] = {};
+            Object.keys(data).forEach(k => { if (data[k] === null) delete o[last][k]; else o[last][k] = data[k]; });
+        } else if (data === null) delete o[last]; else o[last] = data;
+        return root;
+    }
+    function openStream(ws) {
+        if (ST.es[ws] || !CONN) return;
+        ST.trees[ws] = ST.trees[ws] || {};
+        const es = new EventSource(`${CONN.base}/rooms/${enc(CONN.room)}/${enc(ws)}.json`);
+        ST.es[ws] = es;
+        es.addEventListener('open', () => { ST.offline = false; scheduleRender(); });
+        const on = merge => ev => { try { const d = JSON.parse(ev.data); ST.trees[ws] = setAt(ST.trees[ws], d.path || '/', d.data === undefined ? null : d.data, merge) || {}; scheduleRender(); } catch (e) {} };
+        es.addEventListener('put', on(false)); es.addEventListener('patch', on(true));
+        es.onerror = () => { ST.offline = true; scheduleRender(); if (es.readyState === 2) { delete ST.es[ws]; setTimeout(() => openStream(ws), 6000); } };
+    }
+    function syncStreams() { openStream('_global'); wsList().forEach(w => openStream(w.id)); }
+
+    // ---------- Построение страницы ----------
+    const CSS = `
+    html.client-mode body{padding:0 !important;background:#eef2ff !important}
+    #clientRoot{position:relative;min-height:100vh;font-family:'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a}
+    #cvBgBase,#cvBgImg{position:fixed;inset:0;z-index:0}
+    #cvBgImg{background-size:cover;background-position:center}
+    .cv-wrap{position:relative;z-index:1;max-width:1100px;margin:0 auto;padding:12px 12px 48px}
+    .cv-kits{display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-start}
+    .cv-chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:14px 0 10px}
+    .cv-chip{border:2px solid #818cf8;background:rgba(255,255,255,.92);color:#3730a3;font:800 1rem 'Segoe UI',Roboto,Arial,sans-serif;padding:8px 14px;border-radius:999px;cursor:pointer}
+    .cv-chip.on{background:#4f46e5;color:#fff;border-color:#4f46e5}
+    .cv-chip i{font-style:normal;opacity:.85;margin-left:6px;font-size:.85rem}
+    .cv-search{display:flex;align-items:center;gap:10px;background:#fff;border:2px solid #94a3b8;border-radius:14px;padding:14px;font-size:1.1rem;color:#475569;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.12)}
+    .cv-search b{color:#0f172a}
+    .cv-btn{border:0;border-radius:12px;padding:11px 18px;font:800 1rem 'Segoe UI',Roboto,Arial,sans-serif;cursor:pointer}
+    .cv-clear{display:block;margin:10px auto 0;background:rgba(255,255,255,.92);color:#b91c1c;border:2px solid #fca5a5}
+    .cv-cards{display:flex;flex-wrap:wrap;gap:14px;justify-content:center;margin-top:16px}
+    .cv-card{flex:1 1 var(--cvw,260px);max-width:100%;box-sizing:border-box;background:rgba(255,255,255,.94);border-radius:18px;padding:12px;box-shadow:0 4px 14px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:8px}
+    .cv-top{display:flex;align-items:center;gap:10px}
+    .cv-badge{min-width:3.4rem;height:3.4rem;padding:0 6px;box-sizing:border-box;border-radius:.8rem;color:#fff;font-weight:900;font-size:1.9rem;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 6px rgba(0,0,0,.25);flex:0 0 auto}
+    .cv-time{flex:1;font-family:'SF Mono','Roboto Mono',Consolas,monospace;font-variant-numeric:tabular-nums;font-weight:900;font-size:clamp(2rem,9vw,3.3rem);line-height:1;text-align:center;padding:.18em .3em;border:3px solid #34d399;border-radius:.7rem;background:#f0fdf4;color:#1f2937;transition:background .3s,border-color .3s}
+    .cv-time.run{border-color:#059669;box-shadow:0 0 14px rgba(5,150,105,.7)}
+    .cv-time.idle{opacity:.85}
+    .cv-time.warn{border-color:#f59e0b;background:#fffbeb;animation:cvwarn 1.2s ease-in-out infinite}
+    .cv-time.red{color:#dc2626;border-color:#ef4444;background:#fef2f2;box-shadow:0 0 14px rgba(239,68,68,.8);animation:cvred .9s ease-in-out infinite}
+    .cv-time.zero{border-color:#9ca3af;background:#f3f4f6;color:#6b7280}
+    .cv-time.unl{border-color:#a78bfa;background:#ede9fe;color:#4c1d95}
+    @keyframes cvwarn{50%{box-shadow:0 0 16px rgba(245,158,11,.9)}}
+    @keyframes cvred{50%{box-shadow:0 0 22px rgba(239,68,68,1)}}
+    .cv-state{text-align:center;font-weight:800;font-size:.95rem;color:#475569}
+    .cv-state.run{color:#047857}.cv-state.warn{color:#b45309}.cv-state.red{color:#b91c1c}
+    .cv-dev{align-self:stretch;text-align:center;font-weight:800;line-height:1.2;padding:.35em .6em;border-radius:.6em;word-break:break-word;box-shadow:0 1px 4px rgba(0,0,0,.18)}
+    .cv-wsname{text-align:center;font-size:.8rem;color:#64748b}
+    .cv-empty{background:rgba(255,255,255,.9);border-radius:14px;padding:22px;text-align:center;color:#475569;font-size:1.05rem;margin-top:16px}
+    .cv-modal{position:fixed;inset:0;z-index:50;background:rgba(15,23,42,.62);display:flex;align-items:center;justify-content:center;padding:14px}
+    .cv-box{background:#fff;border-radius:16px;max-width:520px;width:100%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 14px 40px rgba(0,0,0,.45)}
+    .cv-box h3{margin:0;padding:16px 16px 8px;font-size:1.2rem;color:#1e3a8a}
+    .cv-box .cv-in{margin:0 16px 8px;padding:12px;font-size:1.05rem;border:2px solid #93c5fd;border-radius:10px;outline:none;box-sizing:border-box;width:calc(100% - 32px)}
+    .cv-list{overflow:auto;padding:0 8px;flex:1}
+    .cv-item{display:flex;align-items:center;gap:12px;padding:10px 8px;border-bottom:1px solid #e2e8f0;cursor:pointer}
+    .cv-item input{width:24px;height:24px;flex:0 0 auto}
+    .cv-item .cv-badge{min-width:2.4rem;height:2.4rem;font-size:1.2rem}
+    .cv-foot{display:flex;gap:10px;padding:12px 16px 16px}
+    .cv-foot .cv-btn{flex:1}
+    .cv-off{position:fixed;left:50%;bottom:10px;transform:translateX(-50%);z-index:60;background:#b45309;color:#fff;padding:6px 14px;border-radius:999px;font-weight:700;font-size:.9rem;box-shadow:0 2px 8px rgba(0,0,0,.3)}
+    `;
+    let root, elKits, elChips, elSearch, elCards, elOff, built = false;
+
+    function build() {
+        const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
+        document.title = 'Таймеры';
+        root = document.createElement('div'); root.id = 'clientRoot';
+        root.innerHTML = `<div id="cvBgBase"></div><div id="cvBgImg"></div>
+            <div class="cv-wrap">
+                <div class="cv-kits" id="cvKits"></div>
+                <div class="cv-chips" id="cvChips"></div>
+                <div class="cv-search" id="cvSearch"></div>
+                <button class="cv-btn cv-clear" id="cvClear">Очистить фильтр</button>
+                <div class="cv-cards" id="cvCards"></div>
+            </div>
+            <div class="cv-off" id="cvOff" style="display:none">Нет связи, пытаюсь восстановить…</div>
+            <div id="cvModal"></div>`;
+        document.body.appendChild(root);
+        elKits = root.querySelector('#cvKits'); elChips = root.querySelector('#cvChips'); elSearch = root.querySelector('#cvSearch'); elCards = root.querySelector('#cvCards'); elOff = root.querySelector('#cvOff');
+        elSearch.onclick = openPicker;
+        root.querySelector('#cvClear').onclick = confirmClear;
+        built = true;
+    }
+
+    let renderT = null;
+    function scheduleRender() { if (renderT) return; renderT = setTimeout(() => { renderT = null; render(); }, 80); }
+
+    let lastKits = '', lastBg = '';
+    function render() {
+        if (!built) return;
+        syncStreams();
+        const c = cfg(), list = wsList();
+        // фон
+        const bgKey = JSON.stringify(c.bg || {});
+        if (bgKey !== lastBg) {
+            lastBg = bgKey; const bg = c.bg || {};
+            root.querySelector('#cvBgBase').style.background = bg.color || '#eef2ff';
+            const img = bg.img || bg.url, el = root.querySelector('#cvBgImg');
+            el.style.backgroundImage = img ? `url("${String(img).replace(/"/g, '%22')}")` : 'none';
+            el.style.opacity = ((bg.opacity == null ? 60 : bg.opacity) / 100);
+        }
+        // кнопки-ссылки
+        const kits = (c.kits || []).filter(k => okUrl(k.url));
+        const kKey = JSON.stringify(kits);
+        if (kKey !== lastKits) { lastKits = kKey; elKits.innerHTML = kits.map(k => window.cvKitHtml(k, true)).join(''); }
+        elOff.style.display = ST.offline ? '' : 'none';
+
+        if (!list.length) {
+            elChips.innerHTML = ''; elSearch.style.display = 'none'; root.querySelector('#cvClear').style.display = 'none';
+            elCards.innerHTML = `<div class="cv-empty">${CONN ? 'Загрузка данных…<br><small>Если долго ничего нет, данные ещё не опубликованы.</small>' : 'Ссылка для клиента неверная. Отсканируйте QR-код ещё раз.'}</div>`;
+            return;
+        }
+        elSearch.style.display = ''; root.querySelector('#cvClear').style.display = '';
+        // раздел
+        if (!ST.filter.ws || !list.some(w => w.id === ST.filter.ws)) {
+            if (list.length === 1) { ST.filter.ws = list[0].id; saveFilter(); }
+            else { ST.filter.ws = null; openWsChooser(); }
+        }
+        // чипы разделов
+        elChips.innerHTML = list.map(w => { const n = (ST.filter.sel[w.id] || []).length; return `<button class="cv-chip ${w.id === ST.filter.ws ? 'on' : ''}" data-ws="${esc(w.id)}">${esc(w.name)}${n ? `<i>✓${n}</i>` : ''}</button>`; }).join('');
+        elChips.querySelectorAll('.cv-chip').forEach(b => b.onclick = () => { ST.filter.ws = b.dataset.ws; saveFilter(); render(); });
+        // поиск
+        const total = list.reduce((s, w) => s + (ST.filter.sel[w.id] || []).length, 0);
+        elSearch.innerHTML = `🔍 <span>${total ? `Выбрано устройств: <b>${total}</b>. Нажмите, чтобы изменить` : 'Найти и выбрать устройства…'}</span>`;
+        renderCards(c, list);
+        tick();
+    }
+
+    function renderCards(c, list) {
+        const size = Math.max(12, Math.min(60, +c.nameSize || 18));
+        const cards = [];
+        list.forEach(w => {
+            const sel = new Set((ST.filter.sel[w.id] || []).map(String));
+            devices(w.id).forEach(d => { if (sel.has(String(d.id))) cards.push({ d, w }); });
+        });
+        const multi = new Set(cards.map(x => x.w.id)).size > 1;
+        if (!cards.length) { elCards.innerHTML = '<div class="cv-empty">Выберите устройства, за которыми хотите следить: нажмите на строку поиска выше.</div>'; return; }
+        elCards.style.setProperty('--cvw', Math.max(260, size * 9) + 'px');
+        elCards.innerHTML = cards.map(({ d, w }) => `
+            <div class="cv-card" data-ws="${esc(w.id)}" data-id="${esc(d.id)}">
+                <div class="cv-top"><div class="cv-badge" style="background:${esc(d.color)}">${esc(d.icon && d.icon.trim() ? d.icon : d.id)}</div><div class="cv-time">--:--</div></div>
+                <div class="cv-state"></div>
+                <div class="cv-dev" style="font-size:${size}px;color:${esc(c.nameColor || '#1f2937')};background:${esc(c.nameBg || '#fff')}">${esc(d.name)}</div>
+                ${multi ? `<div class="cv-wsname">${esc(w.name)}</div>` : ''}
+            </div>`).join('');
+    }
+
+    // ---------- Время ----------
+    const mmss = ms => { const t = Math.floor(Math.max(0, ms) / 1000); return p2(Math.floor(t / 60)) + ':' + p2(t % 60); };
+    function viewOf(tr, now) {
+        if (!tr) return { txt: '--:--', cls: 'idle', st: 'Нет данных', scls: '' };
+        if (tr.unl) return { txt: '♾', cls: 'unl', st: tr.busy ? 'Занято: ' + tr.busy : 'Свободно', scls: tr.busy ? 'run' : '' };
+        const elapsed = tr.run ? tr.e0 + Math.max(0, now - tr.w) : tr.e0;
+        if (tr.fix) return { txt: '∞', cls: 'run', st: 'Идёт', scls: 'run' };
+        if (tr.inf) return { txt: '∞', cls: tr.run ? 'run' : 'idle', st: tr.run ? 'Идёт' : (tr.paused ? 'Пауза' : 'Свободен'), scls: tr.run ? 'run' : '' };
+        if (tr.ms <= 0 && elapsed === 0) return { txt: '00:00', cls: 'zero', st: 'Свободен', scls: '' };
+        const remain = tr.ms - elapsed;
+        const txt = remain > 0 ? mmss(remain) : '+' + mmss(-remain);
+        const red = tr.ot && elapsed > 0 && elapsed >= tr.ms - tr.wr * 60000;
+        const warn = tr.ot && elapsed > 0 && elapsed >= tr.ms - tr.wy * 60000;
+        let cls = tr.run ? 'run' : 'idle', st = tr.run ? 'Идёт' : (tr.paused ? 'Пауза' : (tr.started || elapsed > 0 ? 'Остановлен' : 'Свободен')), scls = tr.run ? 'run' : '';
+        if (red && (tr.run || elapsed >= tr.ms)) { cls = 'red'; scls = 'red'; if (remain <= 0) st = 'Время вышло'; }
+        else if (warn && tr.run) { cls = 'warn'; scls = 'warn'; st = 'Скоро конец'; }
+        return { txt, cls, st, scls };
+    }
+    function tick() {
+        if (!built) return;
+        const now = Date.now();
+        elCards.querySelectorAll('.cv-card').forEach(el => {
+            const v = viewOf(rec(el.dataset.ws, 'timers', el.dataset.id), now);
+            const t = el.querySelector('.cv-time'), s = el.querySelector('.cv-state');
+            if (t.textContent !== v.txt) t.textContent = v.txt;
+            const cn = 'cv-time ' + v.cls; if (t.className !== cn) t.className = cn;
+            if (s.textContent !== v.st) s.textContent = v.st;
+            const sn = 'cv-state ' + v.scls; if (s.className !== sn) s.className = sn;
+        });
+    }
+
+    // ---------- Окна ----------
+    const modal = () => root.querySelector('#cvModal');
+    const closeModal = () => { modal().innerHTML = ''; ST.picker = null; };
+    function openWsChooser() {
+        if (modal().querySelector('[data-k=ws]')) return;
+        const list = wsList();
+        modal().innerHTML = `<div class="cv-modal" data-k="ws"><div class="cv-box"><h3>Выберите раздел</h3><div class="cv-list" style="padding:8px 16px 16px;display:flex;flex-direction:column;gap:10px">${list.map(w => `<button class="cv-btn" style="background:#4f46e5;color:#fff;font-size:1.15rem;padding:16px" data-ws="${esc(w.id)}">${esc(w.name)}</button>`).join('')}</div></div></div>`;
+        modal().querySelectorAll('button[data-ws]').forEach(b => b.onclick = () => { ST.filter.ws = b.dataset.ws; saveFilter(); closeModal(); render(); });
+    }
+    function openPicker() {
+        const ws = ST.filter.ws; if (!ws) { openWsChooser(); return; }
+        ST.picker = new Set((ST.filter.sel[ws] || []).map(String));
+        const wname = (wsList().find(w => w.id === ws) || {}).name || '';
+        modal().innerHTML = `<div class="cv-modal" data-k="pick"><div class="cv-box">
+            <h3>Устройства: ${esc(wname)}</h3>
+            <input class="cv-in" id="cvQ" type="text" placeholder="Поиск по названию или номеру" autocomplete="off">
+            <div class="cv-list" id="cvList"></div>
+            <div class="cv-foot"><button class="cv-btn" style="background:#e2e8f0;color:#334155" id="cvCancel">Отмена</button><button class="cv-btn" style="background:#2563eb;color:#fff" id="cvSave">Сохранить</button></div></div></div>`;
+        const draw = () => {
+            const q = modal().querySelector('#cvQ').value.trim().toLowerCase();
+            const list = devices(ws).filter(d => !q || (d.name + ' ' + d.id + ' ' + d.gname).toLowerCase().includes(q));
+            modal().querySelector('#cvList').innerHTML = list.length ? list.map(d => `<label class="cv-item"><input type="checkbox" data-id="${esc(d.id)}" ${ST.picker.has(String(d.id)) ? 'checked' : ''}><div class="cv-badge" style="background:${esc(d.color)}">${esc(d.icon && d.icon.trim() ? d.icon : d.id)}</div><div style="font-weight:700;font-size:1.05rem">${esc(d.name)}</div></label>`).join('') : '<div style="padding:18px;color:#64748b;text-align:center">Ничего не найдено</div>';
+            modal().querySelectorAll('#cvList input').forEach(i => i.onchange = () => { if (i.checked) ST.picker.add(i.dataset.id); else ST.picker.delete(i.dataset.id); });
+        };
+        modal().querySelector('#cvQ').oninput = draw; draw();
+        modal().querySelector('#cvCancel').onclick = closeModal;
+        modal().querySelector('#cvSave').onclick = () => {
+            const ids = devices(ws).map(d => String(d.id)).filter(id => ST.picker.has(id));
+            const rest = (ST.filter.sel[ws] || []).map(String).filter(id => !devices(ws).some(d => String(d.id) === id) && ST.picker.has(id));
+            ST.filter.sel[ws] = ids.concat(rest).map(x => (/^\d+$/.test(x) ? +x : x));
+            if (!ST.filter.sel[ws].length) delete ST.filter.sel[ws];
+            saveFilter(); closeModal(); render();
+        };
+    }
+    function confirmClear() {
+        modal().innerHTML = `<div class="cv-modal" data-k="clr"><div class="cv-box"><h3>Вы уверены?</h3><div style="padding:0 16px 8px;color:#475569;font-size:1.05rem">Будут очищены выбранные устройства во всех разделах.</div>
+            <div class="cv-foot"><button class="cv-btn" style="background:#e2e8f0;color:#334155" id="cvNo">Нет</button><button class="cv-btn" style="background:#dc2626;color:#fff" id="cvYes">Да</button></div></div></div>`;
+        modal().querySelector('#cvNo').onclick = closeModal;
+        modal().querySelector('#cvYes').onclick = () => { ST.filter.sel = {}; saveFilter(); closeModal(); render(); };
+    }
+
+    // ---------- Запуск ----------
+    document.addEventListener('DOMContentLoaded', () => {
+        build();
+        if (!CONN) { render(); return; }
+        syncStreams();
+        setInterval(tick, 250);
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); scheduleRender(); } });
+        window.addEventListener('online', () => { ST.offline = false; scheduleRender(); });
+        window.addEventListener('offline', () => { ST.offline = true; scheduleRender(); });
+        render();
+    });
 })();
 
     </script>
