@@ -4425,6 +4425,7 @@
                 }).filter(btn => btn.label && !isNaN(btn.amount));
             });
 
+            try { if (window.cvsCommit) window.cvsCommit(); } catch (e) { console.error(e); }   // настройки экрана клиента
             localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(appSettings));
             alert("Настройки сохранены. Страница будет перезагружена.");
             window.location.reload();
@@ -7018,6 +7019,62 @@ function restoreAllChecks() {
             loop();
         });
     </script>
+<script id="timesync">
+/* =====================================================================
+   ⏱ ЕДИНОЕ ВРЕМЯ: часы разных устройств могут отличаться (даже на часы).
+   Берём время сервера Firebase и считаем поправку для этого устройства.
+   Все «моменты старта», которые передаются между устройствами и на экран клиента,
+   переводятся в серверное время, а на приёме обратно в местное.
+   ===================================================================== */
+(function () {
+    'use strict';
+    const OKEY = 'app_time_off_v1';
+    const TS = window.TimeSync = { off: 0, ok: false, busy: null };
+    try { const v = parseFloat(__ls.get.call(localStorage, OKEY)); if (isFinite(v) && Math.abs(v) < 864e5 * 2) TS.off = v; } catch (e) {}
+    window.srvNow = () => Date.now() + TS.off;
+    function probeId() {
+        let id = null;
+        try { id = __ls.get.call(localStorage, 'app_time_probe_id'); } catch (e) {}
+        if (!id || !/^[a-z0-9]{6,20}$/.test(id)) {
+            id = 'p' + Math.random().toString(36).slice(2, 10);
+            try { __ls.set.call(localStorage, 'app_time_probe_id', id); } catch (e) {}
+        }
+        return id;
+    }
+    async function measureOnce(base, room, id) {
+        const url = `${base}/rooms/${encodeURIComponent(room)}/_time/records/probe/${id}.json`;
+        const t0 = Date.now();
+        const r = await fetch(url, { method: 'PUT', body: JSON.stringify({ j: '"t"', _rev: { '.sv': 'timestamp' } }) });
+        const t1 = Date.now();
+        if (!r.ok) return null;
+        const d = await r.json();
+        const sv = d && Number(d._rev);
+        if (!isFinite(sv) || sv < 1e12) return null;
+        return { rtt: t1 - t0, off: sv - (t0 + t1) / 2 };
+    }
+    TS.measure = function (base, room) {
+        base = String(base || '').replace(/\/+$/, '');
+        if (!base || !room) return Promise.resolve(false);
+        if (TS.busy) return TS.busy;
+        TS.busy = (async () => {
+            try {
+                const id = probeId();
+                let best = null;
+                for (let i = 0; i < 3; i++) {
+                    try { const m = await measureOnce(base, room, id); if (m && (!best || m.rtt < best.rtt)) best = m; } catch (e) {}
+                }
+                if (best && best.rtt < 8000) {
+                    TS.off = Math.round(best.off); TS.ok = true;
+                    try { __ls.set.call(localStorage, OKEY, String(TS.off)); } catch (e) {}
+                    return true;
+                }
+            } catch (e) {}
+            return false;
+        })().finally(() => { TS.busy = null; });
+        return TS.busy;
+    };
+})();
+</script>
     <script id="fbsync">
 /* =====================================================================
    ☁ СИНХРОНИЗАЦИЯ МЕЖДУ УСТРОЙСТВАМИ (Firebase Realtime Database, REST + SSE)
@@ -7107,7 +7164,14 @@ function restoreAllChecks() {
         workspaces: { sig: defSig },
         clientcfg: { sig: defSig },
         timers: {
-            store: o => { const c = { ...o }; delete c.isStatusOpen; return c; },
+            store: o => {   // моменты времени уходят в облако в серверном времени
+                const c = JSON.parse(JSON.stringify(o)); delete c.isStatusOpen;
+                const off = (window.TimeSync && window.TimeSync.off) || 0;
+                if (c.lastStartTime) c.lastStartTime += off;
+                if (c.session && c.session.pauseStart) c.session.pauseStart += off;
+                c._srv = 1;
+                return c;
+            },
             sig: o => {
                 const c = { ...o }; delete c.isStatusOpen;
                 if (c.isRunning) { const n = (c.lastStartTime || 0) - (c.elapsedTime || 0); delete c.elapsedTime; delete c.lastStartTime; return { s: canon(c), n }; }
@@ -7120,6 +7184,15 @@ function restoreAllChecks() {
             same: (a, b) => Math.abs(a.n - b.n) < TOL.stats && !(a.n < b.n - 1000) // сброс (уменьшение) - это изменение
         }
     };
+    // обратный перевод: из серверного времени в местное (старые записи без метки _srv не трогаем)
+    function fromRemote(col, o) {
+        if (col !== 'timers' || !o || !o._srv) return o;
+        const c = JSON.parse(JSON.stringify(o)), off = (window.TimeSync && window.TimeSync.off) || 0;
+        if (c.lastStartTime) c.lastStartTime -= off;
+        if (c.session && c.session.pauseStart) c.session.pauseStart -= off;
+        delete c._srv;
+        return c;
+    }
     function sigOf(col, obj) { return (COL[col].sig || defSig)(obj); }
     function sameSig(col, a, b) {
         if (COL[col].same) return COL[col].same(a, b);
@@ -7443,7 +7516,7 @@ function restoreAllChecks() {
                         } else { REV[path] = Math.max(baseRev, rrev); }
                         return;
                     }
-                    const robj = pj(rec.j, null);
+                    const robj = fromRemote(col, pj(rec.j, null));
                     if (robj === null) return;
                     if (lobj === undefined) {
                         if (baseRev > 0 && baseRev >= rrev) pushes.push({ col, key, obj: null, rev: rrev + 1 });   // удалили здесь
@@ -7621,8 +7694,9 @@ function restoreAllChecks() {
         S.ws = workspaces.active;
         ensureWs(S.ws); ensureWs('_global');
         setStatus('sync');
-        openStream(S.ws);
-        openStream('_global');
+        const go = () => { openStream(S.ws); openStream('_global'); };
+        Promise.race([window.TimeSync.measure(cfg.url, cfg.room), new Promise(r => setTimeout(r, 3000))]).catch(() => {}).then(go);
+        setInterval(() => { window.TimeSync.measure(cfg.url, cfg.room); }, 600000);
         window.addEventListener('online', () => { S.lastRaw = {}; reconAllActive(true); });
         document.addEventListener('visibilitychange', () => { if (!document.hidden) { S.lastRaw = {}; reconAllActive(true); } });
     }
@@ -8265,6 +8339,12 @@ function restoreAllChecks() {
     window.cvsSet = function (k, v) {
         if (k === 'bg.opacity') D.bg.opacity = +v; else if (k === 'bg.color') D.bg.color = v; else if (k === 'bg.url') { D.bg.url = v.trim(); if (v.trim()) D.bg.img = ''; } else D[k] = v;
         if (k === 'pubRoom') { const l = $('cvs-link'); if (l) l.value = window.cvClientLink(D); }
+        if (k === 'on') {
+            const id = ident();
+            if (v && id.on && D.pubRoom === id.room) { alert('Код для клиентов не должен совпадать с кодом рабочей комнаты. Нажмите «Новый код».'); D.on = false; const c = $('cvs-on'); if (c) c.checked = false; return; }
+            window.cvsCommit();
+            const s = $('cvs-status'); if (s) s.textContent = v ? 'Публикация включена и сохранена.' : 'Публикация выключена и сохранена.';
+        }
         if (k.startsWith('bg.')) cvsBgPrev();
         const pv = $('cvs-nameprev'); if (pv) { pv.style.fontSize = D.nameSize + 'px'; pv.style.color = D.nameColor; pv.style.background = D.nameBg; }
     };
@@ -8278,6 +8358,14 @@ function restoreAllChecks() {
         if (!l) { alert('Сначала включите и сохраните подключение к базе (раздел ☁ Синхронизация).'); return; }
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(l).then(() => alert('Ссылка скопирована. Сделайте из неё QR-код.')).catch(() => prompt('Скопируйте ссылку:', l));
         else prompt('Скопируйте ссылку:', l);
+    };
+    // Тихое сохранение (без окон): переключатель и «Сохранить и перезагрузить» в общих настройках
+    window.cvsCommit = function () {
+        if (!D) return false;
+        if (!/^[A-Za-z0-9_-]{6,60}$/.test(D.pubRoom || '')) return false;
+        try { localStorage.setItem(CKEY, JSON.stringify(D)); } catch (e) { return false; }
+        try { mirrorActive(true); } catch (e) {}
+        return true;
     };
     window.cvsSave = function () {
         if (!/^[A-Za-z0-9_-]{6,60}$/.test(D.pubRoom || '')) { alert('Код для клиентов: латиница, цифры, - и _, от 6 знаков.'); return; }
@@ -8351,20 +8439,21 @@ function restoreAllChecks() {
 
     // ---------- Публикация (зеркало) для клиентов ----------
     const M = { sig: {}, rev: 0, timer: null, busy: false, again: false, status: '' };
-    const nextRev = () => { M.rev = Math.max(Date.now(), M.rev + 1); return M.rev; };
+    const nextRev = () => { M.rev = Math.max(window.srvNow(), M.rev + 1); return M.rev; };
     const canon = x => { if (x === null || typeof x !== 'object') return JSON.stringify(x); if (Array.isArray(x)) return '[' + x.map(canon).join(',') + ']'; return '{' + Object.keys(x).sort().filter(k => x[k] !== undefined).map(k => JSON.stringify(k) + ':' + canon(x[k])).join(',') + '}'; };
     function active() { const c = loadCfg(), id = ident(); return (c.on && id.on && c.pubRoom && c.pubRoom !== id.room) ? { c, id } : null; }
     function sanTimer(t) {
         const s = t.session || {}; const run = !!t.isRunning && !t.isFixedPayment;
         let busy = 0;
         if (t.isUnlimitedCard) { try { busy = unlimitedRentals.filter(r => r.cardId == t.id).length; } catch (e) {} }
-        return { id: t.id, run, e0: Math.max(0, Math.round(t.elapsedTime || 0)), w: Date.now(), ms: (t.config && t.config.MS) || 0,
+        return { id: t.id, run, e0: Math.max(0, Math.round(t.elapsedTime || 0)), w: window.srvNow(), ms: (t.config && t.config.MS) || 0,
             wy: t.baseConfig ? t.baseConfig.WARN_YELLOW : 5, wr: t.baseConfig ? t.baseConfig.WARN_RED : 2, ot: t.overtimeEnabled !== false, inf: !!t.isInfinity,
             fix: !!t.isFixedPayment, unl: !!t.isUnlimitedCard, busy, started: !!s.startTime, paused: !t.isRunning && !!s.pauseStart };
     }
     function sanSaved(s) {   // из сохранённого состояния (раздел, который сейчас не открыт)
-        const now = Date.now(); const run = !!s.isRunning && !s.isFixedPayment;
-        const e = (s.elapsedTime || 0) + (run && s.lastStartTime ? Math.max(0, now - s.lastStartTime) : 0);
+        const now = window.srvNow(); const run = !!s.isRunning && !s.isFixedPayment;
+        const lst = s._srv ? s.lastStartTime : (s.lastStartTime ? s.lastStartTime + window.TimeSync.off : 0);   // в серверном времени
+        const e = (s.elapsedTime || 0) + (run && lst ? Math.max(0, now - lst) : 0);
         const ss = s.session || {}; const bc = s.baseConfig || {};
         return { id: s.id, run, e0: Math.round(e), w: now, ms: (s.config && s.config.MS) || 0, wy: bc.WARN_YELLOW != null ? bc.WARN_YELLOW : 5, wr: bc.WARN_RED != null ? bc.WARN_RED : 2,
             ot: s.overtimeEnabled !== false, inf: !!s.isInfinity, fix: !!s.isFixedPayment, unl: !!s.isUnlimitedCard, busy: 0, started: !!ss.startTime, paused: !s.isRunning && !!ss.pauseStart };
@@ -8397,6 +8486,7 @@ function restoreAllChecks() {
         if (M.busy) { M.again = true; return; }
         M.busy = true;
         try {
+            if (!window.TimeSync.ok) { try { await window.TimeSync.measure(a.id.url, a.id.room); } catch (e) {} }
             const ws = workspaces.active, jobs = [];
             queue(jobs, ws, 'cs', 'main', sanCs(appSettings), force);
             timers.forEach(t => queue(jobs, ws, 'timers', String(t.id), sanTimer(t), force));
@@ -8670,7 +8760,7 @@ function restoreAllChecks() {
     }
     function tick() {
         if (!built) return;
-        const now = Date.now();
+        const now = window.srvNow();
         elCards.querySelectorAll('.cv-card').forEach(el => {
             const v = viewOf(rec(el.dataset.ws, 'timers', el.dataset.id), now);
             const t = el.querySelector('.cv-time'), s = el.querySelector('.cv-state');
@@ -8727,8 +8817,10 @@ function restoreAllChecks() {
         build();
         if (!CONN) { render(); return; }
         syncStreams();
+        window.TimeSync.measure(CONN.base, CONN.room);
+        setInterval(() => window.TimeSync.measure(CONN.base, CONN.room), 300000);
         setInterval(tick, 250);
-        document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); scheduleRender(); } });
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) { window.TimeSync.measure(CONN.base, CONN.room); tick(); scheduleRender(); } });
         window.addEventListener('online', () => { ST.offline = false; scheduleRender(); });
         window.addEventListener('offline', () => { ST.offline = true; scheduleRender(); });
         render();
