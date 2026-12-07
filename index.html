@@ -7196,6 +7196,50 @@ function restoreAllChecks() {
         delete c._srv;
         return c;
     }
+    // Последнее согласованное с облаком содержимое записей таймеров (нужно, чтобы при одновременных правках
+    // объединять изменения двух устройств, а не затирать одно другим)
+    const baseOf = (ws, path) => (S.bobj[ws] || {})[path];
+    function setBase(ws, path, col, obj) {
+        if (col !== 'timers') return;
+        (S.bobj[ws] || (S.bobj[ws] = {}))[path] = (obj === null || obj === undefined) ? undefined : JSON.parse(JSON.stringify(obj));
+    }
+    // Трёхстороннее слияние таймера: base - что было согласовано, local - что у нас, remote - что в облаке.
+    // Состояние таймера (идёт/пауза/время/сессия) берётся у той стороны, что его меняла; история (чеки и записи)
+    // объединяется по записям: удалённое любой стороной остаётся удалённым, добавленное любой стороной остаётся.
+    function merge3Timer(base, local, remote) {
+        if (!base) return { obj: remote, conflict: false };
+        const strip = o => { const c = Object.assign({}, o); delete c.history; return c; };
+        const same = (a, b) => sameSig('timers', sigOf('timers', strip(a)), sigOf('timers', strip(b)));
+        const lch = !same(local, base), rch = !same(remote, base);
+        let group, conflict = false;
+        if (lch && !rch) group = local;
+        else if (!lch) group = remote;
+        else { group = remote; conflict = !same(local, remote); }
+        const key = it => (it.timestamp || 0) + '|' + (it.html || '');
+        const toMap = a => { const m = new Map(); (a || []).forEach(it => { if (it && !m.has(key(it))) m.set(key(it), it); }); return m; };
+        const B = toMap(base.history), L = toMap(local.history), R = toMap(remote.history);
+        const out = new Map();
+        const take = m => m.forEach((it, k) => {
+            if (out.has(k)) return;
+            if ((B.has(k) && !L.has(k)) || (B.has(k) && !R.has(k))) return;   // кто-то из двоих удалил
+            out.set(k, it);
+        });
+        take(R); take(L);
+        const history = Array.from(out.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        return { obj: Object.assign({}, group, { history }), conflict };
+    }
+    function toast(text) {
+        try {
+            let b = document.getElementById('syncToast');
+            if (!b) {
+                b = document.createElement('div'); b.id = 'syncToast';
+                b.style.cssText = 'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:99999;background:#92400e;color:#fff;padding:9px 14px;border-radius:10px;font:600 14px Segoe UI,Roboto,Arial,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.35);max-width:92vw;text-align:center;';
+                document.body.appendChild(b);
+            }
+            b.textContent = text; b.style.display = '';
+            clearTimeout(b._t); b._t = setTimeout(() => { b.style.display = 'none'; }, 6000);
+        } catch (e) {}
+    }
     function sigOf(col, obj) { return (COL[col].sig || defSig)(obj); }
     function sameSig(col, a, b) {
         if (COL[col].same) return COL[col].same(a, b);
@@ -7348,7 +7392,7 @@ function restoreAllChecks() {
 
     // ---------- Состояние ----------
     const S = {
-        on: false, base: '', room: '', ws: 'main', es: {}, tree: {}, rev: {}, sig: {}, pending: new Set(),
+        on: false, base: '', room: '', ws: 'main', es: {}, tree: {}, rev: {}, sig: {}, bobj: {}, beat: {}, pending: new Set(),
         applying: false, flushT: null, reconT: {}, lastRaw: {}, cnt: { pend: {} }, inflight: 0, status: 'off', errMsg: '', retryT: null
     };
     const wsUrl = ws => `${S.base}/rooms/${enc(S.room)}/${enc(ws)}`;
@@ -7445,8 +7489,11 @@ function restoreAllChecks() {
         if (S.es[ws]) { try { S.es[ws].close(); } catch (e) {} }
         const es = new EventSource(wsUrl(ws) + '.json');
         S.es[ws] = es;
-        es.addEventListener('open', () => { setStatus('online'); });
+        S.beat[ws] = Date.now();
+        es.addEventListener('open', () => { S.beat[ws] = Date.now(); setStatus('online'); });
+        es.addEventListener('keep-alive', () => { S.beat[ws] = Date.now(); });
         const onEv = merge => ev => {
+            S.beat[ws] = Date.now();
             try {
                 const d = JSON.parse(ev.data);
                 S.tree[ws] = setAt(S.tree[ws], d.path || '/', d.data === undefined ? null : d.data, merge) || {};
@@ -7466,6 +7513,22 @@ function restoreAllChecks() {
         };
     }
 
+    // Полная пересверка с облаком: берём свежее дерево напрямую (поток событий на телефоне мог «заснуть» молча)
+    async function refetchTree(ws) {
+        try {
+            const r = await fetch(wsUrl(ws) + '.json');
+            if (r.ok) { S.tree[ws] = (await r.json()) || {}; return true; }
+        } catch (e) {}
+        return false;
+    }
+    let resyncBusy = false;
+    async function resync() {
+        if (!S.on || resyncBusy) return;
+        resyncBusy = true;
+        try { await Promise.all([refetchTree(S.ws), refetchTree('_global')]); } finally { resyncBusy = false; }
+        S.lastRaw = {}; reconAllActive(true);
+    }
+    window.__syncResync = resync;
     function scheduleRecon(ws) {
         clearTimeout(S.reconT[ws]);
         S.reconT[ws] = setTimeout(() => { if (ws === '_global') { reconUnit('_global', WS_UNIT, true); reconUnit('_global', CLIENT_UNIT, true); } else reconAllActive(true); }, 10);
@@ -7530,17 +7593,30 @@ function restoreAllChecks() {
                     if (robj === null) return;
                     if (lobj === undefined) {
                         if (baseRev > 0 && baseRev >= rrev) pushes.push({ col, key, obj: null, rev: rrev + 1 });   // удалили здесь
-                        else { lmap[key] = robj; changed = true; adopted[col].push(key); REV[path] = rrev; SIG[path] = sigOf(col, robj); }
+                        else { lmap[key] = robj; changed = true; adopted[col].push(key); REV[path] = rrev; SIG[path] = sigOf(col, robj); setBase(ws, path, col, robj); }
                         return;
                     }
                     const rs = sigOf(col, robj), ls = sigOf(col, lobj);
                     if (rrev > baseRev) {
-                        REV[path] = rrev; SIG[path] = rs;
-                        if (!sameSig(col, ls, rs)) { lmap[key] = robj; changed = true; adopted[col].push(key); }
+                        const prevSynced = SIG[path], oldBase = baseOf(ws, path);
+                        const localEdited = !!prevSynced && !sameSig(col, ls, prevSynced);   // у нас есть ещё не отправленная правка
+                        REV[path] = rrev; SIG[path] = rs; setBase(ws, path, col, robj);
+                        if (sameSig(col, ls, rs)) return;
+                        if (localEdited && col === 'timers') {
+                            if (rec._by === cfg.dev) {   // это наша же запись (ответ потерялся): свою свежую правку не откатываем
+                                pushes.push({ col, key, obj: lobj, rev: rrev + 1 }); return;
+                            }
+                            const m = merge3Timer(oldBase, lobj, robj);   // правили одновременно: объединяем
+                            lmap[key] = m.obj; changed = true; adopted[col].push(key);
+                            pushes.push({ col, key, obj: m.obj, rev: rrev + 1 });
+                            if (m.conflict) toast('Таймер ' + (lobj.id || '') + ': другое устройство изменило его одновременно, показано объединённое состояние. Проверьте таймер.');
+                            return;
+                        }
+                        lmap[key] = robj; changed = true; adopted[col].push(key);
                     } else {
                         const synced = SIG[path] || rs;
                         if (!sameSig(col, ls, synced)) pushes.push({ col, key, obj: lobj, rev: Math.max(rrev, baseRev) + 1 });
-                        else if (!SIG[path]) SIG[path] = rs;
+                        else if (!SIG[path]) { SIG[path] = rs; setBase(ws, path, col, robj); }
                     }
                 } else if (lobj !== undefined) {
                     pushes.push({ col, key, obj: lobj, rev: baseRev + 1 });
@@ -7553,6 +7629,10 @@ function restoreAllChecks() {
             try {
                 unit.write(local, adopted);
                 if (unit.lk) S.lastRaw[unit.id] = readRaw(unit.lk());
+                try {   // после применения сверяемся с тем, что реально стало у нас, чтобы не отправлять назад лишнее
+                    const re = unit.read();
+                    unit.cols.forEach(col => (adopted[col] || []).forEach(key => { if (re[col] && re[col][key] !== undefined && SIG[col + '/' + key] !== null) SIG[col + '/' + key] = sigOf(col, re[col][key]); }));
+                } catch (e) {}
             } catch (e) { console.error('sync apply error', unit.id, e); }
             S.applying = false;
             if (unit.refresh) needs.add(unit.refresh);
@@ -7598,13 +7678,13 @@ function restoreAllChecks() {
         const REV = S.rev[ws], SIG = S.sig[ws];
         const jobs = pushes.map(p => {
             const path = p.col + '/' + p.key;
-            const prevRev = REV[path] || 0, prevSig = SIG[path];
+            const prevRev = REV[path] || 0, prevSig = SIG[path], prevBase = baseOf(ws, path);
             const rec = p.obj === null ? { _del: true, _rev: p.rev, _by: cfg.dev }
                 : { j: JSON.stringify(storeObj(p.col, p.obj)), _rev: p.rev, _by: cfg.dev };
             const pkey = ws + '|' + path;
             S.pending.add(pkey);
-            REV[path] = p.rev; SIG[path] = p.obj === null ? null : sigOf(p.col, p.obj);
-            return { p, path, prevRev, prevSig, rec, pkey };
+            REV[path] = p.rev; SIG[path] = p.obj === null ? null : sigOf(p.col, p.obj); setBase(ws, path, p.col, p.obj);
+            return { p, path, prevRev, prevSig, prevBase, rec, pkey };
         });
         setStatus('sync');
         let conflict = false, netErr = false;
@@ -7617,11 +7697,11 @@ function restoreAllChecks() {
                     if (r.ok) {
                         setAt(S.tree[ws], `/records/${j.p.col}/${j.p.key}`, j.rec, false);
                     } else if (r.status === 401 || r.status === 403) {
-                        conflict = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig;
+                        conflict = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig; setBase(ws, j.path, j.p.col, j.prevBase);
                     } else {
-                        netErr = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig; S.errMsg = 'HTTP ' + r.status;
+                        netErr = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig; setBase(ws, j.path, j.p.col, j.prevBase); S.errMsg = 'HTTP ' + r.status;
                     }
-                } catch (e) { netErr = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig; }
+                } catch (e) { netErr = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig; setBase(ws, j.path, j.p.col, j.prevBase); }
                 S.pending.delete(j.pkey);
             }
         };
@@ -7726,8 +7806,15 @@ function restoreAllChecks() {
         const go = () => { openStream(S.ws); openStream('_global'); };
         Promise.race([window.TimeSync.measure(cfg.url, cfg.room), new Promise(r => setTimeout(r, 3000))]).catch(() => {}).then(go);
         setInterval(() => { window.TimeSync.measure(cfg.url, cfg.room); }, 600000);
-        window.addEventListener('online', () => { S.lastRaw = {}; reconAllActive(true); });
-        document.addEventListener('visibilitychange', () => { if (!document.hidden) { S.lastRaw = {}; reconAllActive(true); } });
+        window.addEventListener('online', () => { resync(); });
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) { S.lastRaw = {}; reconAllActive(true); resync(); } });
+        window.addEventListener('pageshow', () => { resync(); });
+        // сторож: Firebase шлёт «пульс» примерно раз в 30 секунд; если его давно нет, поток считаем мёртвым и открываем заново
+        setInterval(() => {
+            if (!S.on || document.hidden) return;
+            const now = Date.now();
+            [S.ws, '_global'].forEach(w => { if (now - (S.beat[w] || 0) > 75000) { openStream(w); resync(); } });
+        }, 15000);
     }
 
     // ---------- Настройки (интерфейс) ----------
