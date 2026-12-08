@@ -4,7 +4,23 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="viewport-fit=cover, width=device-width, initial-scale=1.0">
     <title>Панель таймеров: Smart Clean Log</title>
-    <script>window.__CLIENT_MODE = /^#client=/.test(location.hash); if (window.__CLIENT_MODE) document.documentElement.classList.add('client-mode');</script>
+    <script>
+/* Режим клиента: по ссылке с #client=... или если на этом устройстве уже есть сеанс клиента.
+   Рабочие устройства (с включённой синхронизацией) сеанс клиента не запоминают.
+   #staff в адресе - аварийный выход из режима клиента на этом устройстве. */
+(function () {
+    var SK = 'app_client_session_v1', hasHash = /^#client=/.test(location.hash), stored = false, staff = false;
+    try {
+        if (location.hash === '#staff') { localStorage.removeItem(SK); history.replaceState(null, '', location.pathname + location.search); }
+        try { var sc = JSON.parse(localStorage.getItem('app_sync_config_v1') || 'null'); staff = !!(sc && sc.on); } catch (e) {}
+        if (staff) { localStorage.removeItem(SK); }
+        stored = !staff && !!localStorage.getItem(SK);
+    } catch (e) {}
+    window.__CLIENT_STAFF = staff;
+    window.__CLIENT_MODE = hasHash || stored;
+    if (window.__CLIENT_MODE) document.documentElement.classList.add('client-mode');
+})();
+</script>
     <style>html.client-mode body > *:not(#clientRoot):not(script):not(style){display:none !important}</style>
     <style>
         /* --- UTILITY CLASSES --- */
@@ -8339,7 +8355,7 @@ function restoreAllChecks() {
         return { size: 16, padY: 8, radius: 22, font: FONTS[0][0], textColor: '#3730a3', btnColor: '#ffffff', activeText: '#ffffff', activeColor: '#4f46e5', borderColor: '#818cf8', glow: false, glowType: 'rainbow', glowColor: '#22c55e', speed: 3, thick: 3 };
     }
     function defCfg() {
-        return { on: false, site: '', pubRoom: 'c' + rnd(12), nameSize: 18, nameColor: '#1f2937', nameBg: '#ffffff', bg: { color: '#eef2ff', img: '', url: '', opacity: 60 }, chip: defChip(), wsNames: {}, kits: [defKit('VK', '#0077FF'), defKit('MAX', '#7B3FF2')] };
+        return { on: false, site: '', pubRoom: 'c' + rnd(12), nameSize: 18, nameColor: '#1f2937', nameBg: '#ffffff', bg: { color: '#eef2ff', img: '', url: '', opacity: 60 }, chip: defChip(), wsNames: {}, sess: { mode: 'day', hours: 12, dayEnd: 4 }, kits: [defKit('VK', '#0077FF'), defKit('MAX', '#7B3FF2')] };
     }
     function loadCfg() {
         let c = null;
@@ -8352,6 +8368,7 @@ function restoreAllChecks() {
         out.wsNames = {};
         if (c.wsNames && typeof c.wsNames === 'object') Object.keys(c.wsNames).forEach(k => { const v = String(c.wsNames[k] || '').trim().slice(0, 40); if (v) out.wsNames[k] = v; });
         out.site = typeof c.site === 'string' ? c.site : '';
+        out.sess = Object.assign(d.sess, (c.sess && typeof c.sess === 'object') ? c.sess : {});
         out.kits = Array.isArray(c.kits) ? c.kits.map(k => Object.assign(defKit('', '#2563eb'), k)) : d.kits;
         if (!/^[A-Za-z0-9_-]{6,60}$/.test(out.pubRoom || '')) out.pubRoom = d.pubRoom;
         return out;
@@ -8500,6 +8517,12 @@ function restoreAllChecks() {
         }
         if (k.startsWith('bg.')) cvsBgPrev();
         const pv = $('cvs-nameprev'); if (pv) { pv.style.fontSize = D.nameSize + 'px'; pv.style.color = D.nameColor; pv.style.background = D.nameBg; }
+    };
+    window.cvsSess = function (k, v) {
+        if (k === 'mode') { D.sess.mode = v === 'hours' ? 'hours' : 'day'; const a = $('cvs-sess-day'), b = $('cvs-sess-hours'); if (a) a.style.display = D.sess.mode === 'hours' ? 'none' : ''; if (b) b.style.display = D.sess.mode === 'hours' ? '' : 'none'; }
+        else if (k === 'dayEnd') D.sess.dayEnd = Math.max(0, Math.min(23, Math.round(+v || 0)));
+        else if (k === 'hours') D.sess.hours = Math.max(1, Math.min(168, Math.round(+v || 12)));
+        window.cvsCommit();
     };
     // Кнопки разделов
     function chipPrev() {
@@ -8655,6 +8678,21 @@ function restoreAllChecks() {
             <button class="settings-action-btn" style="background:#059669;color:#fff;" onclick="cvsPublishAll()">📡 Опубликовать все разделы сейчас</button>
             <div id="cvs-status" style="font-size:.85rem;font-weight:600;color:#134e4a;margin:.3rem 0;"></div>
             <div style="font-size:.8rem;color:#475569;">В публичную комнату попадают только названия, состояние таймеров и оформление. Чеки, цены, сотрудники и история туда не отправляются. Рабочая комната остаётся закрытой.</div>
+
+            <div style="font-weight:700;color:#0f766e;margin:.8rem 0 .3rem;">Как долго клиент видит аренду после сканирования QR</div>
+            <div style="font-size:.85rem;color:#475569;">После сканирования у клиента начинается сеанс. Когда он заканчивается, ссылка на телефоне «сгорает»: аренду он больше не видит, пока снова не отсканирует QR-код на месте. Применяется ко всем клиентам, QR менять не нужно.</div>
+            <select class="settings-input" style="margin:.35rem 0;" onchange="cvsSess('mode',this.value)">
+              <option value="day" ${D.sess.mode !== 'hours' ? 'selected' : ''}>До определённого часа следующих суток</option>
+              <option value="hours" ${D.sess.mode === 'hours' ? 'selected' : ''}>Через несколько часов после сканирования</option>
+            </select>
+            <div id="cvs-sess-day" style="${D.sess.mode === 'hours' ? 'display:none' : ''}">
+              <label class="settings-label">Сеанс заканчивается в (час, 0-23). Например 4: отсканировал вечером, видит до 4:00 ночи.</label>
+              <input type="number" class="settings-input" min="0" max="23" value="${esc(D.sess.dayEnd)}" onchange="cvsSess('dayEnd',+this.value)">
+            </div>
+            <div id="cvs-sess-hours" style="${D.sess.mode === 'hours' ? '' : 'display:none'}">
+              <label class="settings-label">Сеанс длится, часов (1-168):</label>
+              <input type="number" class="settings-input" min="1" max="168" value="${esc(D.sess.hours)}" onchange="cvsSess('hours',+this.value)">
+            </div>
 
             <div style="font-weight:800;color:#0f766e;margin:1rem 0 .4rem;">2. Название устройства под таймером</div>
             <div style="font-size:.85rem;color:#475569;">Само название вы вписываете в настройках каждой группы (поле «Название устройства»). Здесь размер и вид.</div>
@@ -8812,7 +8850,44 @@ function restoreAllChecks() {
         } catch (e) {}
         return null;
     }
-    const CONN = parseHash();
+    let CONN = parseHash();
+
+    // ---------- Сеанс клиента ----------
+    // По QR клиент входит и получает сеанс на ограниченный срок (настраивается в программе). Адрес с данными подключения
+    // из адресной строки убирается. Когда срок вышел, сохранённые данные стираются: нужно снова отсканировать QR на месте.
+    const SKEY = 'app_client_session_v1';
+    let SESS = null, EXPIRED = false;
+    (function initSession() {
+        const saveable = !window.__CLIENT_STAFF;   // рабочие устройства (для проверки ссылки) сеанс не запоминают
+        if (CONN) {
+            SESS = { u: CONN.base, r: CONN.room, s: Date.now() };
+            if (saveable) {
+                rawSet(SKEY, JSON.stringify(SESS));
+                try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+            }
+        } else if (saveable) {
+            let st = null; try { st = JSON.parse(rawGet(SKEY) || 'null'); } catch (e) {}
+            if (st && st.x) EXPIRED = true;
+            else if (st && /^https?:\/\//i.test(st.u || '') && /^[A-Za-z0-9_-]{4,60}$/.test(st.r || '')) { SESS = st; CONN = { base: String(st.u).replace(/\/+$/, ''), room: st.r }; }
+        }
+    })();
+    function sessEnd() {
+        if (!SESS) return Infinity;
+        const c = (typeof cfg === 'function' ? cfg() : null) || {};
+        const se = Object.assign({ mode: 'day', hours: 12, dayEnd: 4 }, c.sess || {});
+        if (se.mode === 'hours') return SESS.s + Math.max(1, Math.min(168, +se.hours || 12)) * 3600000;
+        const e = new Date(SESS.s); e.setHours(Math.max(0, Math.min(23, +se.dayEnd || 0)), 0, 0, 0);
+        if (e.getTime() <= SESS.s) e.setDate(e.getDate() + 1);
+        return e.getTime();
+    }
+    function checkSession() {
+        if (!SESS || Date.now() < sessEnd()) return;
+        if (!window.__CLIENT_STAFF) rawSet(SKEY, JSON.stringify({ x: 1, at: Date.now() }));
+        SESS = null; CONN = null; EXPIRED = true;
+        Object.keys(ST.es).forEach(k => { try { ST.es[k].close(); } catch (e) {} });
+        ST.es = {}; ST.trees = {}; CACHE.clear();
+        scheduleRender();
+    }
 
     // ---------- Состояние ----------
     const ST = { trees: {}, es: {}, filter: { ws: null, sel: {} }, offline: false, picker: null, lastRender: 0 };
@@ -8962,7 +9037,7 @@ function restoreAllChecks() {
 
         if (!list.length) {
             elChips.innerHTML = ''; elSearch.style.display = 'none'; root.querySelector('#cvClear').style.display = 'none';
-            elCards.innerHTML = `<div class="cv-empty">${CONN ? 'Загрузка данных…<br><small>Если долго ничего нет, данные ещё не опубликованы.</small>' : 'Ссылка для клиента неверная. Отсканируйте QR-код ещё раз.'}</div>`;
+            elCards.innerHTML = `<div class="cv-empty">${CONN ? 'Загрузка данных…<br><small>Если долго ничего нет, данные ещё не опубликованы.</small>' : (EXPIRED ? 'Сеанс завершён.<br><small>Чтобы снова увидеть свою аренду, отсканируйте QR-код на месте.</small>' : 'Ссылка для клиента неверная. Отсканируйте QR-код ещё раз.')}</div>`;
             return;
         }
         elSearch.style.display = '';
@@ -9027,8 +9102,10 @@ function restoreAllChecks() {
         else if (warn && tr.run) { cls = 'warn'; scls = 'warn'; st = 'Скоро конец'; }
         return { txt, cls, st, scls };
     }
+    let sessChk = 0;
     function tick() {
         if (!built) return;
+        if (SESS && Date.now() - sessChk > 5000) { sessChk = Date.now(); checkSession(); if (!SESS) return; }
         const now = window.srvNow();
         elCards.querySelectorAll('.cv-card').forEach(el => {
             const v = viewOf(rec(el.dataset.ws, 'timers', el.dataset.id), now);
@@ -9085,14 +9162,17 @@ function restoreAllChecks() {
     }
 
     // ---------- Запуск ----------
+    // клиент сканирует QR в той же вкладке: адрес меняется только после «#», страница сама не перезагрузится
+    window.addEventListener('hashchange', () => { if (/^#(client=|staff$)/.test(location.hash)) location.reload(); });
     document.addEventListener('DOMContentLoaded', () => {
         build();
         if (!CONN) { render(); return; }
+        if (SESS && Date.now() >= sessEnd()) { checkSession(); render(); return; }   // сеанс уже закончился
         syncStreams();
         window.TimeSync.measure(CONN.base, CONN.room);
-        setInterval(() => window.TimeSync.measure(CONN.base, CONN.room), 300000);
+        setInterval(() => { if (CONN) window.TimeSync.measure(CONN.base, CONN.room); }, 300000);
         setInterval(tick, 250);
-        document.addEventListener('visibilitychange', () => { if (!document.hidden) { window.TimeSync.measure(CONN.base, CONN.room); tick(); scheduleRender(); } });
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkSession(); if (CONN) { window.TimeSync.measure(CONN.base, CONN.room); tick(); } scheduleRender(); } });
         window.addEventListener('online', () => { ST.offline = false; scheduleRender(); });
         window.addEventListener('offline', () => { ST.offline = true; scheduleRender(); });
         render();
