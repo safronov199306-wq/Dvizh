@@ -7244,7 +7244,7 @@ function restoreAllChecks() {
         const history = Array.from(out.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
         return { obj: Object.assign({}, group, { history }), conflict };
     }
-    function toast(text) {
+    function toast(text, ms) {
         try {
             let b = document.getElementById('syncToast');
             if (!b) {
@@ -7253,7 +7253,7 @@ function restoreAllChecks() {
                 document.body.appendChild(b);
             }
             b.textContent = text; b.style.display = '';
-            clearTimeout(b._t); b._t = setTimeout(() => { b.style.display = 'none'; }, 6000);
+            clearTimeout(b._t); b._t = setTimeout(() => { b.style.display = 'none'; }, ms || 6000);
         } catch (e) {}
     }
     function sigOf(col, obj) { return (COL[col].sig || defSig)(obj); }
@@ -7709,6 +7709,14 @@ function restoreAllChecks() {
             while (idx < jobs.length) {
                 const j = jobs[idx++];
                 try {
+                    if (window.__syncRulesState === 'open') {   // сервер не защищает от перезаписи: сверяем версию записи сами перед отправкой
+                        let newer = false;
+                        try {
+                            const g = await fetch(`${wsUrl(ws)}/records/${enc(j.p.col)}/${enc(j.p.key)}.json`);
+                            if (g.ok) { const cur = await g.json(); newer = !!cur && Number(cur._rev) >= j.p.rev; }
+                        } catch (e) {}
+                        if (newer) { conflict = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig; setBase(ws, j.path, j.p.col, j.prevBase); S.pending.delete(j.pkey); continue; }
+                    }
                     const r = await http('PUT', `${wsUrl(ws)}/records/${enc(j.p.col)}/${enc(j.p.key)}.json`, j.rec);
                     if (r.ok) {
                         setAt(S.tree[ws], `/records/${j.p.col}/${j.p.key}`, j.rec, false);
@@ -7820,6 +7828,7 @@ function restoreAllChecks() {
         ensureWs(S.ws); ensureWs('_global');
         setStatus('sync');
         const go = () => { openStream(S.ws); openStream('_global'); };
+        setTimeout(async () => { const rr = await checkRules(S.base, S.room); window.__syncRulesState = rr; if (rr === 'open') toast('⚠ ' + RULES_WARN, 20000); }, 7000);
         Promise.race([window.TimeSync.measure(cfg.url, cfg.room), new Promise(r => setTimeout(r, 3000))]).catch(() => {}).then(go);
         setInterval(() => { window.TimeSync.measure(cfg.url, cfg.room); }, 600000);
         window.addEventListener('online', () => { resync(); });
@@ -7877,6 +7886,23 @@ function restoreAllChecks() {
         alert(on ? 'Подключение сохранено. Страница перезагрузится и начнёт синхронизацию.' : 'Синхронизация выключена. Страница перезагрузится.');
         location.reload();
     };
+    // Проверка правил Firebase: сервер должен ОТКЛОНЯТЬ запись с меньшим номером версии (_rev).
+    // Если принимает, любое «отставшее» устройство может затереть свежие данные.
+    // Возвращает 'ok' | 'open' | 'noaccess' | 'error'
+    async function checkRules(url, room) {
+        try {
+            const p = `${url}/rooms/${enc(room)}/_ping/records/rule/${(cfg && cfg.dev) || 'x'}.json`;
+            let cur = 0;
+            try { const g = await fetch(p); if (g.ok) { const d = await g.json(); cur = (d && Number(d._rev)) || 0; } } catch (e) {}
+            const base = Math.max(cur, Date.now()) + 10;
+            const w1 = await fetch(p, { method: 'PUT', body: JSON.stringify({ j: '"a"', _rev: base, _by: 'rule' }) });
+            if (!w1.ok) return (w1.status === 401 || w1.status === 403) ? 'noaccess' : 'error';
+            const w2 = await fetch(p, { method: 'PUT', body: JSON.stringify({ j: '"b"', _rev: base - 1, _by: 'rule' }) });
+            return w2.ok ? 'open' : 'ok';
+        } catch (e) { return 'error'; }
+    }
+    window.syncCheckRules = checkRules;
+    const RULES_WARN = 'Правила Firebase не защищают от перезаписи: устройство со старыми данными может затереть новые. Откройте Настройки → Синхронизация, скопируйте правила и опубликуйте их в Firebase.';
     window.syncTest = async function () {
         const out = document.getElementById('sync-test-result');
         const url = normUrl(document.getElementById('sync-url').value);
@@ -7891,6 +7917,9 @@ function restoreAllChecks() {
             const r = await fetch(p); const d = await r.json();
             out.style.color = '#15803d';
             out.textContent = (d && d._rev === rev) ? '✅ Связь есть, чтение и запись работают.' : '⚠ Запись прошла, но прочитать её не удалось.';
+            const rr = await checkRules(url, room);
+            if (rr === 'open') { out.style.color = '#b91c1c'; out.textContent += ' ⚠ ' + RULES_WARN; }
+            else if (rr === 'ok') out.textContent += ' ✅ Защита от перезаписи старыми данными включена.';
         } catch (e) { out.style.color = '#b91c1c'; out.textContent = 'Нет связи: проверьте ссылку и интернет.'; }
     };
     window.syncCopyRules = function () {
