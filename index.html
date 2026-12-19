@@ -929,7 +929,22 @@
         #recentTop { margin-bottom:.8rem; }
         #bottomActions { display:grid; gap:.6rem; }
         #recentHistory .modal-content { box-sizing:border-box; max-height:90dvh; padding:1rem; }
-        #recentList { overflow:auto; overscroll-behavior:contain; min-height:0; }
+        .recent-tools { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.55rem; margin-bottom:.55rem; color:#475569; font-size:.86rem; }
+        .recent-tools label { min-width:0; }
+        .recent-tools select,.recent-tools input[type=date],.recent-tools button {
+            display:block; box-sizing:border-box; width:100%; min-width:0; min-height:40px; margin-top:.2rem;
+            padding:.45rem; border:1px solid #cbd5e1; border-radius:.55rem; color:#1e293b; background:white;
+            font:inherit; text-overflow:ellipsis;
+        }
+        .recent-tools button { background:#eef2ff; color:#3730a3; border-color:#c7d2fe; font-weight:600; cursor:pointer; }
+        .recent-tools .recent-wide { grid-column:1/-1; }
+        .recent-tools .recent-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.3rem; }
+        .recent-tools .recent-bar button { width:auto; min-height:34px; margin:0; }
+        @media(max-height:540px) {
+            #recentHistory .modal-content { overflow:auto; }
+            #recentHistory #recentList { flex:none; overflow:visible; }
+        }
+        #recentList { overflow-y:auto; overscroll-behavior:contain; min-height:0; }
         #recentList details { border:1px solid #dbe3f1; border-radius:.8rem; margin:.6rem 0; overflow-wrap:anywhere; }
         #recentList summary { padding:.85rem; cursor:pointer; font-weight:700; color:#312e81; }
         #recentList details[open] summary { background:#eef2ff; }
@@ -1167,10 +1182,20 @@
                 <div class="modal-title" id="recentTitle">История</div>
                 <button class="modal-close" aria-label="Закрыть историю" onclick="closeRecentHistory()">&times;</button>
             </div>
-            <div style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap">
-                <select id="recentFilter" aria-label="Таймер" style="padding:.55rem;border:1px solid #cbd5e1;border-radius:.5rem" onchange="renderRecentHistory()"></select>
-                <span id="recentCount" style="font-size:.87rem;color:#475569"></span>
-                <button onclick="renderRecentHistory()" style="margin-left:auto;padding:.6rem;color:#3730a3;border:0;background:#eef2ff;border-radius:.5rem;cursor:pointer">Обновить</button>
+            <div class="recent-tools" onchange="renderRecentHistory()">
+                <label>Показать
+                    <select id="recentMode"><option value="day">За день</option><option value="period">За период</option><option value="all">За всё время</option></select>
+                </label>
+                <label>Быстрый выбор<button type="button" onclick="resetRecentHistory()">Сегодня · все</button></label>
+                <label id="recentFromBox" class="recent-wide"><span id="recentFromLabel">Дата</span><input id="recentFrom" type="date"></label>
+                <label id="recentToBox" hidden>По включительно<input id="recentTo" type="date"></label>
+                <label>Техника<select id="recentFilter"></select></label>
+                <label>Устройство закрытия<select id="recentTerminal"></select></label>
+                <div class="recent-wide recent-bar">
+                    <label><input id="recentIncludeStops" type="checkbox"> Включая без чека</label>
+                    <span id="recentCount" aria-live="polite"></span>
+                    <button type="button" onclick="refreshRecentHistory()">Обновить</button>
+                </div>
             </div>
             <div id="recentList"></div>
         </div>
@@ -2611,7 +2636,7 @@
                                 Таймер ${check.timerId} • ${checkDate}
                                 ${check.creationDate ? `<br>Дата создания: ${check.creationDate}` : ''}
                             </div>
-                            ${check.html || shiftReceiptSummary(check, shift)}
+                            ${receiptDisplay(check.html) || shiftReceiptSummary(check, shift)}
                         </div>`;
                 });
             }
@@ -3335,7 +3360,7 @@
                 showExtensionCost: 'Стоимость продлений',
                 showOvertimeDuration: 'Переработка (длит.)',
                 showOvertimeCost: 'Переработка (штраф)',
-                showRate: 'Тариф (Руб/мин)',
+                showRate: 'Тариф (время и цена старта)',
                 showTotalCost: 'ИТОГО (Общая сумма)'
             };
             
@@ -4746,6 +4771,21 @@
             return html;
         }
 
+        function tariffLabel(minutes, amount, rate) {
+            return minutes > 0 ? minutes + ' мин. — ' + amount + ' ₽' : rate + ' ₽ за 1 мин.';
+        }
+        // Старые чеки форматируем только при просмотре, по данным самой аренды.
+        function receiptDisplay(html) {
+            if (!html || !html.includes('/мин')) return html;
+            const start = html.match(/1\.\s*Старт:\s*<\/span>\s*<span[^>]*>\s*(\d+)\s*мин/);
+            if (!start || !Number(start[1])) return html;
+            const cost = html.match(/class="summary-val total-base-cost">\s*([\d\s]+)\s*руб/);
+            return html.replace(/(Тариф(?: \([^<]*?\))?:\s*)(\d+(?:[.,]\d+)?)\s*\/мин/, (_, prefix, rate) => {
+                const minutes = Number(start[1]);
+                const amount = cost ? Number(cost[1].replace(/\s/g,'')) : Math.round(minutes * Number(rate.replace(',','.')));
+                return prefix + tariffLabel(minutes, amount, rate);
+            });
+        }
         function generateResetReport(t, nowTimestamp) {
             const resetTime = getClockTime();
             const resetDateTime = getClockDateTime(); // число.месяц.год + время
@@ -4860,7 +4900,7 @@
 
                         ${config.showTotalCost ? `<div class="summary-row total-row"><span class="summary-label">ИТОГО:</span><span class="summary-val total-final-cost">${totalCost} руб.</span></div>` : ''}
                         
-                        ${config.showRate ? `<div class="text-xs text-right text-gray-400 mt-1">Тариф (${dayTypeLabel(getShiftDayType())}): ${rate}/мин</div>` : ''}
+                        ${config.showRate ? `<div class="text-xs text-right text-gray-400 mt-1">Тариф (${dayTypeLabel(getShiftDayType())}): ${tariffLabel(initialMinutes, initialCost, rate)}</div>` : ''}
                         ${currentShift.isOpen ? `<div class="text-xs text-right text-gray-400 mt-1">День: ${dayTypeLabel(getShiftDayType())}</div>` : ''}
 
                         <div class="check-creation-date">Дата создания: ${new Date().toLocaleDateString('ru-RU')}</div>
@@ -5056,7 +5096,7 @@ function deleteSingleCheck(timerId, timestamp) {
                 list.innerHTML = ''; 
                 const filtered = t.history.filter(item => item.timestamp >= startTimestamp && item.timestamp < endTimestamp);
                 if (filtered.length === 0) list.innerHTML = '<div class="text-center p-4 text-gray-500">Нет записей.</div>';
-                else filtered.forEach(item => list.innerHTML += item.html);
+                else filtered.forEach(item => list.innerHTML += receiptDisplay(item.html));
             } else if (currentModalType === 'summary' && window.summaryReportRange) {
                 const { startId, endId } = window.summaryReportRange;
                 let totalDoplata = 0, totalBase = 0, grandTotal = 0;
@@ -5121,7 +5161,7 @@ function deleteSingleCheck(timerId, timestamp) {
         // В режиме просмотра переносим только текст и классы оформления.
         function readOnlyReceipt(html) {
             const tpl = document.createElement('template');
-            tpl.innerHTML = html;
+            tpl.innerHTML = receiptDisplay(html);
             const body = document.createElement('div');
             function copy(parent, node) {
                 if (node.nodeType === 3) { parent.append(node.textContent); return; }
@@ -5134,14 +5174,52 @@ function deleteSingleCheck(timerId, timestamp) {
             for (const node of tpl.content.childNodes) copy(body, node);
             return body;
         }
-        function openRecentHistory() {
+        function recentTerminalFor(row) {
+            return (row.stop?.receipt || row.item.receipt)?.terminal || 'Не записано';
+        }
+        function recentPeriod(mode, start, end) {
+            if (mode === 'all') return { from: -Infinity, to: Infinity };
+            const last = mode === 'period' ? end : start;
+            if (!start || !last || start > last) return null;
+            const nextDay = new Date(dayStartTs(last));
+            nextDay.setDate(nextDay.getDate() + 1);
+            return { from: dayStartTs(start), to: nextDay.getTime() };
+        }
+        function filterRecentRows(rows, period, id, terminal, includeStops) {
+            return rows.filter(r => (includeStops || r.bill) && r.time >= period.from && r.time < period.to &&
+                (!id || String(r.id) === id) && (!terminal || recentTerminalFor(r) === terminal));
+        }
+        function refreshRecentHistory() {
             const filter = document.getElementById('recentFilter');
+            const terminals = document.getElementById('recentTerminal');
+            const oldId = filter.value, oldTerminal = terminals.value;
             filter.replaceChildren(new Option('Все таймеры', ''));
             for (const t of [...timers].sort((a,b) => a.id - b.id)) {
-                filter.add(new Option('Таймер ' + t.id, String(t.id)));
+                filter.add(new Option(rentalLabel(t.id), String(t.id)));
             }
-            document.getElementById('recentHistory').classList.add('modal-visible');
+            terminals.replaceChildren(new Option('Все устройства', ''));
+            const names = new Set(recentRows(timers).map(recentTerminalFor));
+            for (const name of [...names].sort((a,b) => a.localeCompare(b, 'ru'))) {
+                terminals.add(new Option(name, name));
+            }
+            filter.value = oldId;
+            if (filter.selectedIndex < 0) filter.selectedIndex = 0;
+            terminals.value = names.has(oldTerminal) ? oldTerminal : '';
             renderRecentHistory();
+        }
+        function resetRecentHistory() {
+            const today = getLocalDateStr();
+            document.getElementById('recentMode').value = 'day';
+            document.getElementById('recentFrom').value = today;
+            document.getElementById('recentTo').value = today;
+            document.getElementById('recentFilter').value = '';
+            document.getElementById('recentTerminal').value = '';
+            document.getElementById('recentIncludeStops').checked = false;
+            refreshRecentHistory();
+        }
+        function openRecentHistory() {
+            document.getElementById('recentHistory').classList.add('modal-visible');
+            resetRecentHistory();
             document.querySelector('#recentHistory .modal-close').focus();
         }
         function closeRecentHistory() {
@@ -5150,11 +5228,24 @@ function deleteSingleCheck(timerId, timestamp) {
         }
         function renderRecentHistory() {
             const list = document.getElementById('recentList');
-            const rows = recentRows(timers, document.getElementById('recentFilter').value);
-            document.getElementById('recentCount').textContent = 'Записей: ' + rows.length;
+            const get = id => document.getElementById('recent' + id);
+            const mode = get('Mode').value;
+            get('FromBox').hidden = mode === 'all';
+            get('FromBox').classList.toggle('recent-wide', mode !== 'period');
+            get('FromLabel').textContent = mode === 'period' ? 'С' : 'Дата';
+            get('ToBox').hidden = mode !== 'period';
+            const period = recentPeriod(mode, get('From').value, get('To').value);
             list.replaceChildren();
             list.scrollTop = 0;
-            if (!rows.length) { list.textContent = 'Завершённых аренд пока нет.'; return; }
+            if (!period) {
+                get('Count').textContent = '';
+                list.textContent = mode === 'day' ? 'Выберите дату.' : 'Укажите обе даты. Конец периода не может быть раньше начала.';
+                return;
+            }
+            const includeStops = get('IncludeStops').checked;
+            const rows = filterRecentRows(recentRows(timers), period, get('Filter').value, get('Terminal').value, includeStops);
+            get('Count').textContent = (includeStops ? 'Записей: ' : 'Чеков: ') + rows.length;
+            if (!rows.length) { list.textContent = 'По выбранным условиям записей нет.'; return; }
             let cursor = 0;
             function more() {
                 for (const r of rows.slice(cursor, cursor + 40)) {
@@ -6133,7 +6224,7 @@ function clearCurrentHistory() {
                 html = `
                     <div class="text-xl font-extrabold text-red-700">ПЕРЕРАСХОД: +${formatTimeShort(extraMs)}</div>
                     <div class="text-xl font-extrabold text-red-700">ДОПЛАТА: ${extraCost} руб.</div>
-                    <div class="text-xs text-gray-500 mt-1">Лимит: ${Math.floor(totalMs/60000)} мин. Тариф: ${rate} р/мин</div>`;
+                    <div class="text-xs text-gray-500 mt-1">Лимит: ${Math.floor(totalMs/60000)} мин. Переработка: ${rate} ₽/мин</div>`;
             } else {
                 const remain = Math.max(0, overtimeStart - elapsedTime);
                 cssClass = 'status-info-orange';
@@ -6890,7 +6981,7 @@ function clearCurrentHistory() {
                             ${check.shiftNumber ? `• Смена ${check.shiftNumber}` : ''}
                             ${check.workerName ? `• ${escapeHtmlText(check.workerName)}` : ''}
                         </div>
-                        ${check.html}
+                        ${receiptDisplay(check.html)}
                     </div>`;
             });
             
@@ -7004,7 +7095,7 @@ function clearCurrentHistory() {
             const logs = (entry.logs || []).slice().sort((x, y) => x.timestamp - y.timestamp);
             box.innerHTML = `
                 <div class="restore-preview-title">Так выглядел чек:</div>
-                ${getDeletedItemHtml(entry) || '<div style="color:#6b7280;">Содержимое чека недоступно</div>'}
+                ${receiptDisplay(getDeletedItemHtml(entry)) || '<div style="color:#6b7280;">Содержимое чека недоступно</div>'}
                 <div class="restore-preview-title">${logs.length ? 'Записи сессии (вернутся вместе с чеком):' : 'Записей сессии нет'}</div>
                 ${logs.map(l => l.html).join('')}`;
             box.style.display = 'block';
