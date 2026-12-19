@@ -4620,6 +4620,19 @@
         }
 
         // Updated logHistory to include session ID
+        function newRentalId() {
+            return Date.now() + '-' + Math.random().toString(36).slice(2);
+        }
+        function rememberClose(t) {
+            const sid = t.session.sessionId;
+            if (sid && !t.closedIds?.includes(sid)) t.closedIds = [...(t.closedIds || []), sid];
+        }
+        function alreadyBilled(t) {
+            const sid = t.session.sessionId;
+            return sid && (t.closedIds?.includes(sid) ||
+                t.history.some(h => h.sessionId === sid && h.html?.includes('type-summary')) ||
+                currentShift.checks?.some(c => c.timerId === t.id && c.data?.rentalId === sid));
+        }
         function logHistory(id, htmlContent, sessionId = null) {
             const t = timers.find(x => x.id === id);
             if (!t) return;
@@ -4710,6 +4723,7 @@
             
             // Добавляем чек в текущую смену
             const shiftCheckId = addCheckToShift(t.id, '', {
+                rentalId: t.session.sessionId,
                 checkId: checkId,
                 timerId: t.id,
                 amount: totalCost,
@@ -4768,6 +4782,7 @@
             
             // Добавляем чек в текущую смену
             const shiftCheckId = addCheckToShift(t.id, '', {
+                rentalId: t.session.sessionId,
                 checkId: checkId,
                 timerId: t.id,
                 amount: t.fixedPaymentDetails.amount,
@@ -5066,7 +5081,7 @@ function clearCurrentHistory() {
                 if (!t.session.startTime) {
                     t.session.startTime = getClockTime();
                     // NEW: Initialize Session ID
-                    t.session.sessionId = Date.now();
+                    t.session.sessionId = newRentalId();
                     t.session.initialLimit = Math.floor(t.baseConfig.MS / 60000); 
                     logHistory(id, `<div class="log-item type-start">▶ Старт (${t.session.startTime})</div>`, t.session.sessionId);
                 } else {
@@ -5115,7 +5130,7 @@ function clearCurrentHistory() {
             if (!t) return;
             
             // Generate ID for this fixed session
-            const currentSessionId = Date.now();
+            const currentSessionId = newRentalId();
 
             if (t.isRunning || t.elapsedTime > 0 || t.session.startTime) {
                  if (t.isRunning) {
@@ -5125,7 +5140,7 @@ function clearCurrentHistory() {
                  t.lastStartTime = null;
                  
                  const minReportMs = (appSettings.minReportMinutes || 0) * 60 * 1000;
-                 if (t.elapsedTime >= minReportMs) {
+                 if (t.elapsedTime >= minReportMs && !alreadyBilled(t)) {
                       const reportHTML = generateResetReport(t, Date.now());
                       // Use previous session ID if exists
                       logHistory(id, reportHTML, t.session.sessionId); 
@@ -5134,6 +5149,7 @@ function clearCurrentHistory() {
                  }
             }
 
+            rememberClose(t);
             t.isRunning = false; 
             t.elapsedTime = 0; 
             t.lastStartTime = null; 
@@ -5323,7 +5339,7 @@ function clearCurrentHistory() {
                 const timeMet = t.elapsedTime >= minReportMs;
 
                 // STRICT CHECK: Only generate if Started AND Time Met.
-                if (wasStarted && timeMet) {
+                if (wasStarted && timeMet && !alreadyBilled(t)) {
                     try {
                         const reportHTML = generateResetReport(t, Date.now());
                         logHistory(id, reportHTML, t.session.sessionId);
@@ -5333,6 +5349,7 @@ function clearCurrentHistory() {
                 }
             }
             
+            rememberClose(t);
             // Final reset of timer object state (common for timed and fixed)
             const group = getGroupForId(id);
             const baseMinutes = group.defaultMinutes;
@@ -5949,7 +5966,7 @@ function clearCurrentHistory() {
                 alarmsTriggered: t.alarmsTriggered, isStatusOpen: t.isStatusOpen,
                 isInfinity: t.isInfinity, // SAVE Infinity State
                 overtimeEnabled: t.overtimeEnabled, // SAVE Overtime Flag
-                history: t.history, 
+                history: t.history, closedIds: t.closedIds,
                 session: {
                     startTime: t.session.startTime,
                     initialLimit: t.session.initialLimit,
@@ -6287,6 +6304,7 @@ function clearCurrentHistory() {
             const checkId = getNextCheckId();
             const amount = Math.round(r.price || 0);
             const shiftCheckId = addCheckToShift(t.id, '', {
+                rentalId: r.id,
                 checkId: checkId,
                 timerId: t.id,
                 amount: amount,
@@ -6976,6 +6994,7 @@ function restoreAllChecks() {
                             t.alarmsTriggered = savedT.alarmsTriggered || t.alarmsTriggered;
                             t.isStatusOpen = savedT.isStatusOpen || false;
                             t.history = savedT.history || [];
+                            t.closedIds = savedT.closedIds;
                             
                             t.session.startTime = savedT.session?.startTime || null;
                             t.session.initialLimit = savedT.session?.initialLimit || 0;
@@ -7222,27 +7241,52 @@ function restoreAllChecks() {
     // Трёхстороннее слияние таймера: base - что было согласовано, local - что у нас, remote - что в облаке.
     // Состояние таймера (идёт/пауза/время/сессия) берётся у той стороны, что его меняла; история (чеки и записи)
     // объединяется по записям: удалённое любой стороной остаётся удалённым, добавленное любой стороной остаётся.
+    function hasExtraClosures(a, b) {
+        if (!a.closedIds?.length) return false;
+        const known = new Set(b.closedIds);
+        return a.closedIds.some(id => !known.has(id));
+    }
     function merge3Timer(base, local, remote) {
-        if (!base) return { obj: remote, conflict: false };
-        const strip = o => { const c = Object.assign({}, o); delete c.history; return c; };
+        // Закрытие относится к запуску, даже если его чек позже удалили.
+        const closed = new Set([...(local.closedIds || []), ...(remote.closedIds || [])]);
+        const staleLocal = closed.has(local.session?.sessionId);
+        const staleRemote = closed.has(remote.session?.sessionId);
+        const remoteClosed = new Set(remote.closedIds);
+        const localClose = (local.closedIds || []).some(id => !remoteClosed.has(id));
+        const strip = o => { const c = Object.assign({}, o); delete c.history; delete c.closedIds; return c; };
         const same = (a, b) => sameSig('timers', sigOf('timers', strip(a)), sigOf('timers', strip(b)));
-        const lch = !same(local, base), rch = !same(remote, base);
+        const lch = base && !same(local, base), rch = base && !same(remote, base);
         let group, conflict = false;
-        if (lch && !rch) group = local;
+        if (staleRemote && !staleLocal) group = local;
+        else if (staleLocal && !staleRemote) group = remote;
+        else if (staleLocal && staleRemote) {
+            group = { ...remote, isRunning: false, lastStartTime: null, elapsedTime: 0,
+                isFixedPayment: false, isInfinity: false, session: { startTime: null, sessionId: null } };
+        }
+        else if (lch && !rch) group = local;
         else if (!lch) group = remote;
         else { group = remote; conflict = !same(local, remote); }
-        const key = it => (it.timestamp || 0) + '|' + (it.html || '');
+        const key = it => it.sessionId && it.html?.includes('type-summary')
+            ? 'receipt:' + it.sessionId : (it.timestamp || 0) + '|' + (it.html || '');
         const toMap = a => { const m = new Map(); (a || []).forEach(it => { if (it && !m.has(key(it))) m.set(key(it), it); }); return m; };
-        const B = toMap(base.history), L = toMap(local.history), R = toMap(remote.history);
+        const B = toMap(base?.history), L = toMap(local.history), R = toMap(remote.history);
         const out = new Map();
         const take = m => m.forEach((it, k) => {
             if (out.has(k)) return;
-            if ((B.has(k) && !L.has(k)) || (B.has(k) && !R.has(k))) return;   // кто-то из двоих удалил
+            const closing = (staleLocal && it.sessionId === local.session?.sessionId) ||
+                (staleRemote && it.sessionId === remote.session?.sessionId);
+            if (!closing && B.has(k) && (!L.has(k) || !R.has(k))) return;   // кто-то из двоих удалил
             out.set(k, it);
         });
-        take(R); take(L);
+        take(R);
+        // После перезагрузки нет общей копии. Не возвращаем из старой истории удалённые чеки.
+        if (base) take(L);
+        else if (localClose) take(new Map([...L].filter(([, h]) =>
+            closed.has(h.sessionId) && !remoteClosed.has(h.sessionId))));
         const history = Array.from(out.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-        return { obj: Object.assign({}, group, { history }), conflict };
+        const obj = { ...group, history };
+        if (closed.size) obj.closedIds = [...closed].sort();
+        return { obj, conflict };
     }
     function toast(text, ms) {
         try {
@@ -7274,6 +7318,7 @@ function restoreAllChecks() {
         t.lastStartTime = s.lastStartTime || null;
         if (s.alarmsTriggered) t.alarmsTriggered = s.alarmsTriggered;
         t.history = s.history || [];
+        t.closedIds = s.closedIds;
         const ss = s.session || {};
         t.session.startTime = ss.startTime || null;
         t.session.initialLimit = ss.initialLimit || 0;
@@ -7306,7 +7351,9 @@ function restoreAllChecks() {
         Object.keys(map).forEach(k => { if (!used.has(k)) out.push(map[k]); });
         return out;
     }
-    const kChecks = c => safeKey((c.timestamp || 0) + '_' + (c.shiftCheckId || 0) + '_' + (c.timerId || 0));
+    const kChecks = c => c.data?.rentalId
+        ? safeKey('r_' + c.timerId + '_' + c.data.rentalId)
+        : safeKey((c.timestamp || 0) + '_' + (c.shiftCheckId || 0) + '_' + (c.timerId || 0));
     const kHist = s => safeKey(s.openedAt || hash(canon(s)));
     const kDelShift = s => safeKey((s.openedAt || '') + '_' + (s.deletedAt || ''));
     const kHash = o => hash(canon(o));
@@ -7408,7 +7455,7 @@ function restoreAllChecks() {
 
     // ---------- Состояние ----------
     const S = {
-        on: false, base: '', room: '', ws: 'main', es: {}, tree: {}, rev: {}, sig: {}, bobj: {}, beat: {}, pending: new Set(),
+        on: false, base: '', room: '', ws: 'main', es: {}, tree: {}, rev: {}, sig: {}, bobj: {}, beat: {}, pending: new Set(), recheck: new Set(),
         applying: false, flushT: null, reconT: {}, lastRaw: {}, cnt: { pend: {} }, inflight: 0, status: 'off', errMsg: '', retryT: null
     };
     const wsUrl = ws => `${S.base}/rooms/${enc(S.room)}/${enc(ws)}`;
@@ -7592,7 +7639,10 @@ function restoreAllChecks() {
             const keys = new Set([...Object.keys(rmap), ...Object.keys(lmap)]);
             keys.forEach(key => {
                 const path = col + '/' + key;
-                if (S.pending.has(ws + '|' + path)) return;
+                if (S.pending.has(ws + '|' + path)) {
+                    S.recheck.add(ws + '|' + path);
+                    return;
+                }
                 const rec = rmap[key];
                 const lobj = lmap[key];
                 const baseRev = REV[path] || 0;
@@ -7613,13 +7663,30 @@ function restoreAllChecks() {
                         return;
                     }
                     const rs = sigOf(col, robj), ls = sigOf(col, lobj);
+                    if (rrev < baseRev && (col === 'timers' || col === 'shiftChecks')) return;
+                    // Не откатываем завершение даже при повторном входе без SIG.
+                    if (col === 'timers' && !sameSig(col, ls, rs) && (
+                        robj.closedIds?.includes(lobj.session?.sessionId) ||
+                        lobj.closedIds?.includes(robj.session?.sessionId) ||
+                        (rrev > baseRev && hasExtraClosures(lobj, robj)) ||
+                        (rrev === baseRev && hasExtraClosures(robj, lobj))
+                    )) {
+                        const merged = merge3Timer(baseOf(ws, path), lobj, robj).obj;
+                        REV[path] = rrev; SIG[path] = rs; setBase(ws, path, col, robj);
+                        const ms = sigOf(col, merged);
+                        if (!sameSig(col, ms, ls)) {
+                            lmap[key] = merged; changed = true; adopted[col].push(key);
+                        }
+                        if (!sameSig(col, ms, rs)) pushes.push({ col, key, obj: merged, rev: rrev + 1 });
+                        return;
+                    }
                     if (rrev > baseRev) {
                         const prevSynced = SIG[path], oldBase = baseOf(ws, path);
                         const localEdited = !!prevSynced && !sameSig(col, ls, prevSynced);   // у нас есть ещё не отправленная правка
                         REV[path] = rrev; SIG[path] = rs; setBase(ws, path, col, robj);
                         if (sameSig(col, ls, rs)) return;
                         if (localEdited && col === 'timers') {
-                            if (rec._by === cfg.dev) {   // это наша же запись (ответ потерялся): свою свежую правку не откатываем
+                            if (rec._by === cfg.dev && !hasExtraClosures(robj, lobj)) {   // это наша же запись (ответ потерялся): свою свежую правку не откатываем
                                 pushes.push({ col, key, obj: lobj, rev: rrev + 1 }); return;
                             }
                             const m = merge3Timer(oldBase, lobj, robj);   // правили одновременно: объединяем
@@ -7699,7 +7766,7 @@ function restoreAllChecks() {
                 : { j: JSON.stringify(storeObj(p.col, p.obj)), _rev: p.rev, _by: cfg.dev };
             const pkey = ws + '|' + path;
             S.pending.add(pkey);
-            REV[path] = p.rev; SIG[path] = p.obj === null ? null : sigOf(p.col, p.obj); setBase(ws, path, p.col, p.obj);
+            // Версию сохраняем только после подтверждения Firebase.
             return { p, path, prevRev, prevSig, prevBase, rec, pkey };
         });
         setStatus('sync');
@@ -7709,7 +7776,20 @@ function restoreAllChecks() {
             while (idx < jobs.length) {
                 const j = jobs[idx++];
                 try {
-                    if (window.__syncRulesState === 'open') {   // сервер не защищает от перезаписи: сверяем версию записи сами перед отправкой
+                    const url = `${wsUrl(ws)}/records/${enc(j.p.col)}/${enc(j.p.key)}.json`;
+                    let tag;
+                    if ((j.p.col === 'timers' || j.p.col === 'shiftChecks') && window.__syncRulesState !== 'ok') {
+                        const g = await fetch(url, { cache: 'no-store', headers: { 'X-Firebase-ETag': 'true' } });
+                        if (!g.ok) throw Error('Read ' + g.status);
+                        const cur = await g.json();
+                        if (cur && Number(cur._rev) >= j.p.rev) {
+                            conflict = true;
+                            S.pending.delete(j.pkey);
+                            continue;
+                        }
+                        tag = g.headers.get('ETag');
+                        if (!tag) throw Error('Firebase ETag missing');
+                    } else if (window.__syncRulesState === 'open') {   // сервер не защищает от перезаписи: сверяем версию записи сами перед отправкой
                         let newer = false;
                         try {
                             const g = await fetch(`${wsUrl(ws)}/records/${enc(j.p.col)}/${enc(j.p.key)}.json`);
@@ -7717,10 +7797,15 @@ function restoreAllChecks() {
                         } catch (e) {}
                         if (newer) { conflict = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig; setBase(ws, j.path, j.p.col, j.prevBase); S.pending.delete(j.pkey); continue; }
                     }
-                    const r = await http('PUT', `${wsUrl(ws)}/records/${enc(j.p.col)}/${enc(j.p.key)}.json`, j.rec);
+                    const r = tag ? await fetch(url, { method: 'PUT', headers: { 'If-Match': tag },
+                        body: JSON.stringify(j.rec) }) : await http('PUT', url, j.rec);
                     if (r.ok) {
-                        setAt(S.tree[ws], `/records/${j.p.col}/${j.p.key}`, j.rec, false);
-                    } else if (r.status === 401 || r.status === 403) {
+                        REV[j.path] = j.p.rev;
+                        SIG[j.path] = j.p.obj === null ? null : sigOf(j.p.col, j.p.obj);
+                        setBase(ws, j.path, j.p.col, j.p.obj);
+                        if ((S.tree[ws]?.records?.[j.p.col]?.[j.p.key]?._rev || 0) <= j.p.rev)
+                            setAt(S.tree[ws], `/records/${j.p.col}/${j.p.key}`, j.rec, false);
+                    } else if (r.status === 412 || r.status === 401 || r.status === 403) {
                         conflict = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig; setBase(ws, j.path, j.p.col, j.prevBase);
                     } else {
                         netErr = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig; setBase(ws, j.path, j.p.col, j.prevBase); S.errMsg = 'HTTP ' + r.status;
@@ -7730,6 +7815,9 @@ function restoreAllChecks() {
             }
         };
         await Promise.all([worker(), worker(), worker(), worker()]);
+        let repeat = false;
+        jobs.forEach(j => { if (S.recheck.delete(j.pkey)) repeat = true; });
+        if (repeat && !netErr && !conflict && S.on) scheduleRecon(ws);
         persistRev(ws);
         if (netErr) { setStatus('offline'); clearTimeout(S.retryT); S.retryT = setTimeout(() => { S.lastRaw = {}; reconAllActive(true); }, 6000); }
         else {
@@ -7737,8 +7825,14 @@ function restoreAllChecks() {
             if (conflict) {   // кто-то успел раньше: забираем свежее состояние облака, свои несовпавшие изменения уступают
                 try {
                     const r = await fetch(wsUrl(ws) + '.json');
-                    if (r.ok) { S.tree[ws] = (await r.json()) || {}; }
-                } catch (e) {}
+                    if (!r.ok) throw Error('HTTP ' + r.status);
+                    S.tree[ws] = (await r.json()) || {};
+                } catch (e) {
+                    setStatus('offline');
+                    clearTimeout(S.retryT);
+                    S.retryT = setTimeout(resync, 6000);
+                    return;
+                }
                 if (ws === '_global') { reconUnit('_global', WS_UNIT, true); reconUnit('_global', CLIENT_UNIT, true); } else reconAllActive(true);
             }
         }
