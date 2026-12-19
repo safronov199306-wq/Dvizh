@@ -924,6 +924,22 @@
 
         /* ===== РАЗДЕЛЫ (программа в программе) ===== */
         .ws-bar-btn { display: flex; align-items: center; justify-content: center; gap: 0.6rem; width: 100%; box-sizing: border-box; margin: 0 0 0.9rem; padding: 0.6rem 1rem; border: 2px solid #c7d2fe; border-radius: 0.65rem; background: #eef2ff; color: #3730a3; font-size: 1.05rem; font-weight: 800; cursor: pointer; transition: background 0.15s; }
+        .recent-btn { margin:0; color:#3730a3; background:#eef2ff; border:2px solid #a5b4fc; }
+        .recent-btn:hover { background:#e0e7ff; }
+        #recentTop { margin-bottom:.8rem; }
+        #bottomActions { display:grid; gap:.6rem; }
+        #recentHistory .modal-content { box-sizing:border-box; max-height:90dvh; padding:1rem; }
+        #recentList { overflow:auto; overscroll-behavior:contain; min-height:0; }
+        #recentList details { border:1px solid #dbe3f1; border-radius:.8rem; margin:.6rem 0; overflow-wrap:anywhere; }
+        #recentList summary { padding:.85rem; cursor:pointer; font-weight:700; color:#312e81; }
+        #recentList details[open] summary { background:#eef2ff; }
+        #recentList small { display:block; font-size:.86rem; font-weight:500; color:#475569; margin-top:.32rem; }
+        #recentList .history-card { margin:0; padding:.8rem; border:0; border-radius:0 0 .8rem .8rem; }
+        #recentList .summary-header { padding-right:0; flex-wrap:wrap; gap:.4rem; }
+        #recentList .summary-row, .receipt-meta, .base-subtotal { gap:.6rem; overflow-wrap:anywhere; flex-wrap:wrap; }
+        .receipt-meta .summary-val, .base-subtotal .summary-val { margin-left:auto; font-family:inherit; }
+        .base-subtotal { border-top:1px solid #c7d2fe; margin-top:.4rem; padding:.55rem 0; }
+        .base-subtotal .summary-val { color:#3730a3; }
         .ws-bar-btn:hover { background: #e0e7ff; }
         .ws-bar-btn:active { transform: translateY(1px); }
         .ws-item { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; width: 100%; box-sizing: border-box; margin-bottom: 0.6rem; padding: 0.85rem 1rem; border: 2px solid #e5e7eb; border-radius: 0.7rem; background: #fff; cursor: pointer; text-align: left; }
@@ -948,6 +964,7 @@
             <span>🗂</span><span id="workspaceBarName">Основной</span><span>▾</span>
         </button>
         
+        <button id="recentTop" class="clear-all-history-btn recent-btn" onclick="openRecentHistory()">🕘 История</button>
         <div id="appHeader" class="flex justify-between items-start mb-6 header-container">
             <div class="real-time-clock" style="flex-grow: 1;">
                 <div id="clock-time" class="clock-time">00:00:00</div>
@@ -987,10 +1004,13 @@
                 📊 Полная Сводка (Все)
             </button>
             <!-- Кнопка настроек: показывается вместо шестерёнки, когда часы и дата скрыты -->
+            <div id="bottomActions" style="display:none">
+            <button class="clear-all-history-btn recent-btn" onclick="openRecentHistory()">🕘 История</button>
             <button id="settingsBtnBottom" class="clear-all-history-btn" style="background-color: #f3f4f6; color: #374151; border: 2px solid #9ca3af; margin-top:0; display: none;"
                 onclick="requestPassword(openSettings)">
                 ⚙️ Настройки
             </button>
+            </div>
         </div>
 
         <!-- NEW: Group Summary Buttons Container -->
@@ -1138,6 +1158,21 @@
                 <button class="settings-action-btn" style="background-color:#9ca3af; color:white;" onclick="closeSettingsModal()">Отмена</button>
                 <button class="settings-action-btn save-btn" onclick="saveSettings()">Сохранить и Перезагрузить</button>
             </div>
+        </div>
+    </div>
+
+    <div id="recentHistory" class="modal-overlay" onclick="if(event.target===this) closeRecentHistory()">
+        <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="recentTitle">
+            <div class="modal-header">
+                <div class="modal-title" id="recentTitle">История</div>
+                <button class="modal-close" aria-label="Закрыть историю" onclick="closeRecentHistory()">&times;</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap">
+                <select id="recentFilter" aria-label="Таймер" style="padding:.55rem;border:1px solid #cbd5e1;border-radius:.5rem" onchange="renderRecentHistory()"></select>
+                <span id="recentCount" style="font-size:.87rem;color:#475569"></span>
+                <button onclick="renderRecentHistory()" style="margin-left:auto;padding:.6rem;color:#3730a3;border:0;background:#eef2ff;border-radius:.5rem;cursor:pointer">Обновить</button>
+            </div>
+            <div id="recentList"></div>
         </div>
     </div>
 
@@ -2504,6 +2539,16 @@
         }
         
         // Открытие деталей смены
+        function shiftReceiptSummary(check, shift) {
+            const d = check.data || {};
+            return receiptRow('Чек №' + check.shiftCheckId, d.equipment || 'Таймер ' + check.timerId) +
+                receiptOperator({ terminal: d.terminal || 'Не записано', workerName: check.workerName || shift.workerName,
+                    shiftNumber: shift.shiftNumber }, d.fixed) +
+                (d.closed ? receiptRow('Закрыто', new Date(d.closed.timestamp).toLocaleString('ru-RU')) +
+                    receiptRow('При закрытии:', d.closed.equipment) + receiptOperator(d.closed) : '') +
+                (d.baseSubtotal != null ? receiptRow('7. Итого база:', d.baseMinutes + ' мин. · ' + d.baseSubtotal + ' руб.') : '') +
+                receiptRow('Итого:', d.amount != null ? d.amount + ' руб.' : 'Нет данных');
+        }
         function openShiftDetails(shift) {
             window.currentViewingShift = shift;
             
@@ -2566,7 +2611,7 @@
                                 Таймер ${check.timerId} • ${checkDate}
                                 ${check.creationDate ? `<br>Дата создания: ${check.creationDate}` : ''}
                             </div>
-                            ${check.html}
+                            ${check.html || shiftReceiptSummary(check, shift)}
                         </div>`;
                 });
             }
@@ -2608,8 +2653,15 @@
                 text += `Время: ${checkDate}\n`;
                 
                 // Извлекаем сумму из HTML чека
-                const amountMatch = check.html.match(/total-final-cost[^>]*>([\d\s]+) руб/);
-                const amount = amountMatch ? amountMatch[1].replace(/\s/g, '') : '0';
+                const amountMatch = (check.html || '').match(/total-final-cost[^>]*>([\d\s]+) руб/);
+                const amount = check.data?.amount ?? (amountMatch ? amountMatch[1].replace(/\s/g, '') : '0');
+                if (check.data?.equipment) text += `Устройство: ${check.data.equipment}\n`;
+                if (check.data?.terminal) text += `Устройство ${check.data.fixed ? 'оплаты' : 'закрытия'}: ${check.data.terminal}\n`;
+                if (check.data?.closed) {
+                    const c = check.data.closed;
+                    text += `Закрыто: ${new Date(c.timestamp).toLocaleString('ru-RU')} · ${c.equipment} · ${c.terminal} · Смена ${c.shiftNumber} · ${c.workerName}\n`;
+                }
+                if (check.data?.baseSubtotal != null) text += `7. Итого база: ${check.data.baseMinutes} мин. · ${check.data.baseSubtotal} руб.\n`;
                 text += `Сумма: ${amount} руб\n`;
                 text += `---\n`;
                 
@@ -3765,7 +3817,7 @@
                         <div id="group-${idx}-content" class="group-content">
                             <label class="settings-label">Название категории:</label>
                             <input type="text" class="settings-input" value="${escapeHtmlText(g.name)}" id="g-${idx}-name">
-                            <label class="settings-label">Название устройства (видно только клиенту под таймером):</label>
+                            <label class="settings-label">Название устройства (видно клиенту и в чеке):</label>
                             <input type="text" class="settings-input" value="${escapeHtmlText(g.deviceName || '')}" id="g-${idx}-devname" placeholder="например: Снегокат" maxlength="60">
 
                             <div class="switch-row">
@@ -4036,7 +4088,7 @@
                         <div id="group-${idx}-content" class="group-content">
                             <label class="settings-label">Название группы:</label>
                             <input type="text" class="settings-input" value="${g.name}" id="g-${idx}-name">
-                            <label class="settings-label">Название устройства (видно только клиенту под таймером):</label>
+                            <label class="settings-label">Название устройства (видно клиенту и в чеке):</label>
                             <input type="text" class="settings-input" value="${escapeHtmlText(g.deviceName || '')}" id="g-${idx}-devname" placeholder="например: Снегокат" maxlength="60">
                             
                             <div class="switch-row">
@@ -4633,6 +4685,28 @@
                 t.history.some(h => h.sessionId === sid && h.html?.includes('type-summary')) ||
                 currentShift.checks?.some(c => c.timerId === t.id && c.data?.rentalId === sid));
         }
+        function rentalLabel(id) {
+            const group = getGroupForId(id);
+            const label = group?.deviceName?.trim() || group?.name || '';
+            return 'Таймер ' + id + (label ? ' · ' + label : '');
+        }
+        function receiptInfo(t) {
+            const dev = window.syncIdentity?.().dev || '';
+            const name = window.getDeviceName?.() || '';
+            return {
+                equipment: rentalLabel(t.id),
+                terminal: name && dev ? name + ' (' + dev + ')' : name || dev || 'Не указано',
+                shiftNumber: currentShift.shiftNumber, workerName: currentShift.workerName || 'Не указан'
+            };
+        }
+        function receiptRow(label, value) {
+            return '<div class="summary-row receipt-meta"><span class="summary-label">' + escapeHtmlText(label) +
+                '</span><span class="summary-val">' + escapeHtmlText(value) + '</span></div>';
+        }
+        function receiptOperator(info, fixed = false) {
+            return receiptRow(fixed ? 'Устройство оплаты:' : 'Устройство закрытия:', info.terminal) +
+                receiptRow('Смена ' + info.shiftNumber, 'Работник: ' + info.workerName);
+        }
         function logHistory(id, htmlContent, sessionId = null) {
             const t = timers.find(x => x.id === id);
             if (!t) return;
@@ -4642,16 +4716,32 @@
             if (typeof htmlContent === 'string' && htmlContent.includes('deleteSingleCheck(')) {
                 htmlContent = htmlContent.replace(/deleteSingleCheck\((\d+),\s*\d+\)/, `deleteSingleCheck($1, ${ts})`);
             }
-            t.history.unshift({ html: htmlContent, timestamp: ts, sessionId: sessionId });
+            const entry = { html: htmlContent, timestamp: ts, sessionId };
+            if (htmlContent.includes('type-summary') || (sessionId && htmlContent.includes('type-reset-nocheck'))) {
+                entry.receipt = receiptInfo(t);
+                if (htmlContent.includes('type-reset-nocheck')) {
+                    entry.fixedClose = !!t.isFixedPayment;
+                    entry.closedTimerId = t.id;
+                    entry.html += deviceRowsHtml_(t, entry.receipt);
+                    if (entry.fixedClose) {
+                        const check = currentShift.checks.find(c => c.data?.rentalId === sessionId && c.data.fixed);
+                        if (check) {
+                            check.data.closed = { ...entry.receipt, timestamp: ts };
+                            saveShiftData();
+                        }
+                    }
+                }
+            }
+            t.history.unshift(entry);
             saveTimerState();
         }
 
         // МОДИФИЦИРОВАННАЯ ФУНКЦИЯ ГЕНЕРАЦИИ ОТЧЕТА С УЧЕТОМ СМЕНЫ (ИСПРАВЛЕНО: убрана базовая стоимость для фикс. оплаты)
         // Строки чека про устройство: на каком устройстве аренда и (если менялось) цепочка замен
-        function deviceRowsHtml_(t) {
-            let html = `<div class="summary-row"><span class="summary-label">Устройство:</span><span class="summary-val">Таймер ${t.id}</span></div>`;
+        function deviceRowsHtml_(t, info, fixed = false) {
+            let html = receiptRow('Устройство:', info.equipment) + receiptOperator(info, fixed);
             (t.session.swaps || []).forEach(s => {
-                html += `<div class="summary-row" style="color: #b45309;"><span class="summary-label">Замена устройства:</span><span class="summary-val">Таймер ${s.from} → Таймер ${s.to} (${s.time})</span></div>`;
+                html += `<div class="summary-row" style="color: #b45309;"><span class="summary-label">Замена устройства:</span><span class="summary-val">${escapeHtmlText(rentalLabel(s.from))} → ${escapeHtmlText(rentalLabel(s.to))} (${escapeHtmlText(s.time)})</span></div>`;
             });
             return html;
         }
@@ -4681,8 +4771,8 @@
                 overtimeCost = Math.round(chargeableMinutes * rate); 
             }
 
-            const initialMinutes = t.session.initialLimit || Math.floor(t.baseConfig.MS / 60000);
-            const extensionMinutes = t.session.totalExtensions || 0;
+            const initialMinutes = Number(t.session.initialLimit || Math.floor(t.baseConfig.MS / 60000));
+            const extensionMinutes = Number(t.session.totalExtensions) || 0;
             const freeMinutes = Math.round((t.session.freeTimeMs || 0) / 60000); // бесплатное время - в оплату не входит
             const reducedMinutes = Math.round((t.session.reducedTimeMs || 0) / 60000); // уменьшение времени
             const initialCost = Math.round(initialMinutes * rate);
@@ -4722,16 +4812,20 @@
             }
             
             // Добавляем чек в текущую смену
+            const info = receiptInfo(t);
             const shiftCheckId = addCheckToShift(t.id, '', {
+                ...info,
                 rentalId: t.session.sessionId,
                 checkId: checkId,
                 timerId: t.id,
+                baseMinutes: initialMinutes + extensionMinutes,
+                baseSubtotal: initialCost + extensionCost,
                 amount: totalCost,
                 workerName: currentShift.workerName,
                 shiftNumber: currentShift.shiftNumber
             });
             
-            const deviceRowsHtml = deviceRowsHtml_(t);
+            const deviceRowsHtml = deviceRowsHtml_(t, info);
             return `
                 <div class="history-card type-summary">
                     <div class="summary-header" style="flex-wrap: wrap; gap: 0.2rem 0.6rem;">
@@ -4759,15 +4853,16 @@
                         ${config.showOvertimeDuration ? `<div class="summary-row red-text"><span class="summary-label">5. Переработка:</span><span class="summary-val">${overtimeStr}</span></div>` : ''}
                         ${config.showOvertimeCost ? `<div class="summary-row red-text"><span class="summary-label">6. Штраф:</span><span class="summary-val total-doplata-cost">${overtimeCost} руб.</span></div>` : ''}
 
-                        ${fixedAddonCost > 0 ? `<div class="summary-row" style="color: #4f46e5;"><span class="summary-label">7. Фикс. услуги:</span><span class="summary-val">${fixedAddonCost} руб.</span></div>` : ''}
+                        <div class="summary-row base-subtotal"><span class="summary-label">7. Итого база:</span><span class="summary-val">${initialMinutes + extensionMinutes} мин. · ${initialCost + extensionCost} руб.</span></div>
+                        ${fixedAddonCost > 0 ? `<div class="summary-row" style="color: #4f46e5;"><span class="summary-label">8. Фикс. услуги:</span><span class="summary-val">${fixedAddonCost} руб.</span></div>` : ''}
 
-                        ${servicesCost > 0 ? `<div class="summary-row" style="margin-top: 5px; border-top: 1px dotted #ccc; padding-top: 5px;"><span class="summary-label">8. Доп. Услуги:</span></div>${servicesHtml}` : ''}
+                        ${servicesCost > 0 ? `<div class="summary-row" style="margin-top: 5px; border-top: 1px dotted #ccc; padding-top: 5px;"><span class="summary-label">9. Доп. услуги:</span></div>${servicesHtml}` : ''}
 
                         ${config.showTotalCost ? `<div class="summary-row total-row"><span class="summary-label">ИТОГО:</span><span class="summary-val total-final-cost">${totalCost} руб.</span></div>` : ''}
                         
                         ${config.showRate ? `<div class="text-xs text-right text-gray-400 mt-1">Тариф (${dayTypeLabel(getShiftDayType())}): ${rate}/мин</div>` : ''}
                         ${currentShift.isOpen ? `<div class="text-xs text-right text-gray-400 mt-1">День: ${dayTypeLabel(getShiftDayType())}</div>` : ''}
-                        ${currentShift.isOpen ? `<div class="text-xs text-right text-gray-400 mt-1">Смена: ${currentShift.shiftNumber}, Работник: ${currentShift.workerName}</div>` : ''}
+
                         <div class="check-creation-date">Дата создания: ${new Date().toLocaleDateString('ru-RU')}</div>
                     </div>
                 </div>`;
@@ -4781,16 +4876,19 @@
             config = config || FIXED_REPORT_DEFAULTS; 
             
             // Добавляем чек в текущую смену
+            const info = receiptInfo(t);
             const shiftCheckId = addCheckToShift(t.id, '', {
+                ...info,
                 rentalId: t.session.sessionId,
                 checkId: checkId,
                 timerId: t.id,
+                fixed: true,
                 amount: t.fixedPaymentDetails.amount,
                 workerName: currentShift.workerName,
                 shiftNumber: currentShift.shiftNumber
             });
 
-            const deviceRowsHtml = deviceRowsHtml_(t);
+            const deviceRowsHtml = deviceRowsHtml_(t, info, true);
             return `
                 <div class="history-card type-summary" style="border-left: 6px solid #10b981; background-color: #ecfdf5;">
                     <div class="summary-header" style="color: #065f46;">
@@ -4803,7 +4901,7 @@
                         ${config.showLabel ? `<div class="summary-row"><span class="summary-label">Наименование:</span><span class="summary-val">${t.fixedPaymentDetails.label}</span></div>` : ''}
                         ${config.showAmount ? `<div class="summary-row total-row" style="border-top: none; padding-top: 0;"><span class="summary-label">СУММА:</span><span class="summary-val total-final-cost" style="font-size:1.3rem; color:#16a34a;">${t.fixedPaymentDetails.amount} руб.</span></div>` : ''}
                         ${currentShift.isOpen ? `<div class="text-xs text-right text-gray-400 mt-1">День: ${dayTypeLabel(getShiftDayType())}</div>` : ''}
-                        ${currentShift.isOpen ? `<div class="text-xs text-right text-gray-400 mt-1">Смена: ${currentShift.shiftNumber}, Работник: ${currentShift.workerName}</div>` : ''}
+
                         <div class="check-creation-date">Дата создания: ${new Date().toLocaleDateString('ru-RU')}</div>
                     </div>
                 </div>`;
@@ -4990,6 +5088,113 @@ function deleteSingleCheck(timerId, timestamp) {
         }
 
         // ИЗМЕНЕНО: удален вызов openHistoryModal при клике на номер таймера
+        // Общая лента читает историю таймеров, не создавая вторую копию чеков.
+        function recentRows(source, filter = '') {
+            const rows = [], seen = new Set(), stops = new Map();
+            for (const t of source) {
+                for (const item of t.history || []) {
+                    if (item.fixedClose && item.sessionId && (!stops.has(item.sessionId) || item.timestamp < stops.get(item.sessionId).timestamp)) stops.set(item.sessionId, item);
+                }
+            }
+            for (const t of source) {
+                for (const item of t.history || []) {
+                    const bill = item.html?.includes('type-summary');
+                    if (!bill) {
+                        if (!item.sessionId || !item.html?.includes('type-reset-nocheck') ||
+                            item.fixedClose || item.html.includes('Сброс фикс. оплаты')) continue;
+                    }
+                    const stop = bill && stops.get(item.sessionId);
+                    const id = stop?.closedTimerId || t.id;
+                    if (filter && String(id) !== filter) continue;
+                    const key = id + ':' + (item.sessionId || item.timestamp + ':' + item.html);
+                    rows.push({ id, item, bill, stop, key, time: stop?.timestamp || item.timestamp });
+                }
+            }
+            // При повторной остановке сессии сохраняем в ленте только её чек.
+            rows.sort((a,b) => Number(b.bill) - Number(a.bill) || b.time - a.time);
+            return rows.filter(r => {
+                if (seen.has(r.key)) return false;
+                seen.add(r.key);
+                return true;
+            }).sort((a,b) => b.time - a.time || a.id - b.id);
+        }
+        // В режиме просмотра переносим только текст и классы оформления.
+        function readOnlyReceipt(html) {
+            const tpl = document.createElement('template');
+            tpl.innerHTML = html;
+            const body = document.createElement('div');
+            function copy(parent, node) {
+                if (node.nodeType === 3) { parent.append(node.textContent); return; }
+                if (!['DIV','SPAN','BR','STRONG','B'].includes(node.tagName)) return;
+                const el = document.createElement(node.tagName);
+                el.className = node.className;
+                for (const child of node.childNodes) copy(el, child);
+                parent.append(el);
+            }
+            for (const node of tpl.content.childNodes) copy(body, node);
+            return body;
+        }
+        function openRecentHistory() {
+            const filter = document.getElementById('recentFilter');
+            filter.replaceChildren(new Option('Все таймеры', ''));
+            for (const t of [...timers].sort((a,b) => a.id - b.id)) {
+                filter.add(new Option('Таймер ' + t.id, String(t.id)));
+            }
+            document.getElementById('recentHistory').classList.add('modal-visible');
+            renderRecentHistory();
+            document.querySelector('#recentHistory .modal-close').focus();
+        }
+        function closeRecentHistory() {
+            document.getElementById('recentHistory').classList.remove('modal-visible');
+            document.getElementById('recentList').replaceChildren();
+        }
+        function renderRecentHistory() {
+            const list = document.getElementById('recentList');
+            const rows = recentRows(timers, document.getElementById('recentFilter').value);
+            document.getElementById('recentCount').textContent = 'Записей: ' + rows.length;
+            list.replaceChildren();
+            list.scrollTop = 0;
+            if (!rows.length) { list.textContent = 'Завершённых аренд пока нет.'; return; }
+            let cursor = 0;
+            function more() {
+                for (const r of rows.slice(cursor, cursor + 40)) {
+                    const info = r.stop?.receipt || r.item.receipt;
+                    const card = document.createElement('details');
+                    const title = document.createElement('summary');
+                    const when = new Date(r.time).toLocaleString('ru-RU');
+                    const number = r.item.html.match(/class="check-number">([^<]+)/)?.[1];
+                    const kind = !r.bill ? 'Без чека' : r.item.html.includes('ФИКС. ОПЛАТА') && !r.stop ? 'Оплата' : 'Чек';
+                    title.append((info?.equipment || 'Таймер ' + r.id) + ' · ' + kind + (number ? ' ' + number : ''));
+                    const line = document.createElement('small');
+                    line.textContent = when + (info ? ' · Смена ' + info.shiftNumber + ' · ' + info.workerName : '');
+                    title.append(line);
+                    if (info) {
+                        const terminal = document.createElement('small');
+                        terminal.textContent = (kind === 'Оплата' ? 'Оплата с устройства: ' : 'Закрыто с устройства: ') + info.terminal;
+                        title.append(terminal);
+                    }
+                    card.append(title);
+                    card.addEventListener('toggle', () => {
+                        if (!card.open || card.childElementCount > 1) return;
+                        const body = readOnlyReceipt(r.item.html);
+                        if (r.stop) body.append(readOnlyReceipt(r.stop.html));
+                        if (!info) body.append('Устройство закрытия: не записано');
+                        card.append(body);
+                    });
+                    list.append(card);
+                }
+                cursor += 40;
+                if (cursor < rows.length) {
+                    const btn = document.createElement('button');
+                    btn.className = 'clear-all-history-btn recent-btn';
+                    btn.textContent = 'Показать ещё';
+                    btn.onclick = () => { btn.remove(); more(); };
+                    list.append(btn);
+                }
+            }
+            more();
+        }
+
         function openHistoryModal(id) {
             currentModalTimerId = id; currentModalType = 'history';
             document.getElementById('modalTitle').textContent = `Чек-лента: Таймер ${id}`;
@@ -6303,7 +6508,9 @@ function clearCurrentHistory() {
         function generateUnlimitedCheck(r, t, endedAt) {
             const checkId = getNextCheckId();
             const amount = Math.round(r.price || 0);
+            const info = receiptInfo(t);
             const shiftCheckId = addCheckToShift(t.id, '', {
+                ...info,
                 rentalId: r.id,
                 checkId: checkId,
                 timerId: t.id,
@@ -6321,7 +6528,7 @@ function clearCurrentHistory() {
                         <button onclick="requestPassword(() => deleteSingleCheck(${t.id}, ${Date.now()}))" class="delete-check-btn" title="Удалить">&times;</button>
                     </div>
                     <div class="summary-body">
-                        <div class="summary-row"><span class="summary-label">Устройство:</span><span class="summary-val">Таймер ${t.id}</span></div>
+                        ${deviceRowsHtml_(t, info)}
                         <div class="summary-row"><span class="summary-label">Категория:</span><span class="summary-val">${escapeHtmlText(r.groupName)}</span></div>
                         <div class="summary-row"><span class="summary-label">Время начала:</span><span class="summary-val">${r.startTime}</span></div>
                         <div class="summary-row"><span class="summary-label">Время окончания:</span><span class="summary-val">${endTime}</span></div>
@@ -6329,7 +6536,7 @@ function clearCurrentHistory() {
                         <div class="summary-row" style="margin-top: 5px;"><span class="summary-label">Безлимит (${dtl}):</span><span class="summary-val total-base-cost">${amount} руб.</span></div>
                         <div class="summary-row total-row"><span class="summary-label">ИТОГО:</span><span class="summary-val total-final-cost">${amount} руб.</span></div>
                         <div class="text-xs text-right text-gray-400 mt-1">День: ${dtl}</div>
-                        <div class="text-xs text-right text-gray-400 mt-1">Смена: ${currentShift.shiftNumber}, Работник: ${currentShift.workerName}</div>
+
                         <div class="check-creation-date">Дата создания: ${new Date().toLocaleDateString('ru-RU')}</div>
                     </div>
                 </div>`;
@@ -6596,8 +6803,8 @@ function clearCurrentHistory() {
 
                     const shiftNumberMatch = item.html.match(/Смена (\d+)/);
                     const workerMatch = item.html.match(/Работник: ([^<]+)/);
-                    const itemShiftNumber = shiftNumberMatch ? shiftNumberMatch[1] : null;
-                    const itemWorkerName = workerMatch ? workerMatch[1].trim() : null;
+                    const itemShiftNumber = item.receipt?.shiftNumber != null ? String(item.receipt.shiftNumber) : (shiftNumberMatch ? shiftNumberMatch[1] : null);
+                    const itemWorkerName = item.receipt?.workerName || (workerMatch ? workerMatch[1].trim() : null);
                     const matchesShift = !shiftNumber || itemShiftNumber === shiftNumber;
                     const matchesWorker = !workerName || (itemWorkerName && itemWorkerName.toLowerCase().includes(workerName.toLowerCase()));
                     // Тип дня: из пометки «День: ...» или из строки тарифа (старые чеки без пометки при фильтре не попадают)
@@ -6681,7 +6888,7 @@ function clearCurrentHistory() {
                         <div style="font-size: 0.8rem; color: #6b7280; margin-bottom: 0.5rem;">
                             Таймер ${check.timerId} • ${date}
                             ${check.shiftNumber ? `• Смена ${check.shiftNumber}` : ''}
-                            ${check.workerName ? `• ${check.workerName}` : ''}
+                            ${check.workerName ? `• ${escapeHtmlText(check.workerName)}` : ''}
                         </div>
                         ${check.html}
                     </div>`;
@@ -6932,6 +7139,8 @@ function restoreAllChecks() {
             document.getElementById('appHeader').style.display = clockOn ? '' : 'none';
             document.getElementById('appWrapper').classList.toggle('no-clock', !clockOn);
             document.body.classList.toggle('no-clock', !clockOn);
+            document.getElementById('recentTop').style.display = clockOn ? '' : 'none';
+            document.getElementById('bottomActions').style.display = clockOn ? 'none' : 'grid';
             document.getElementById('settingsBtnBottom').style.display = clockOn ? 'none' : '';
             document.getElementById('fullSummaryBtn').style.display = fullOn ? '' : 'none';
             document.getElementById('summaryControls').style.display = (fullOn || !clockOn) ? 'grid' : 'none';
