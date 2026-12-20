@@ -1658,7 +1658,10 @@ function startApp(){
     by('dvGate').replaceChildren();launched=true;
     for(const fn of listeners)try{fn()}catch(e){console.error(e)}
 }
+const dvProject='https://dvizh-e7bfb-default-rtdb.europe-west1.firebasedatabase.app';
 function ownerForm(){
+    if(connection().base===dvProject)return '<p>Введите почту и пароль владельца Dvizh, созданные в Firebase.</p><input type="hidden" id="dvKey" value="AIzaSyCDZQRqMjoQhuWD3uH274p2TX2nhT3jhkI"><label>Электронная почта<input type="email" autocomplete="username" class="settings-input" id="dvEmail"></label><label>Пароль владельца Dvizh<input class="settings-input" id="dvPass" type="password" autocomplete="current-password"></label>'+button('Войти как владелец','dvLogin()');
+
     return '<p>На основном устройстве войдите с учётной записью владельца из Firebase Authentication. В проекте должны быть включены Email/Password и Anonymous.</p>'+
     '<label>Web API Key проекта<input class="settings-input" id="dvKey" autocomplete="off"></label><label>Email владельца<input class="settings-input" type="email" id="dvEmail"></label><label>Пароль Firebase<input class="settings-input" id="dvPass" type="password" autocomplete="current-password"></label>'+button('Войти как владелец','dvLogin()');
 }
@@ -1667,7 +1670,10 @@ window.dvLogin=async()=>{
         const x={...connection(),key:by('dvKey').value.trim(),role:'owner'};
         const password=by('dvPass').value;by('dvPass').value='';
         const a=await authCall(x,'signInWithPassword',{email:by('dvEmail').value.trim(),password});
-        await verifyOwner(x,a.token);
+        if(x.base===dvProject){
+            await db(x,'dvAccess/'+x.room,'GET',undefined,a.token);
+            sessionStorage.setItem('dvShowStaff','1');
+        }else await verifyOwner(x,a.token);
         remember(x,a);history.replaceState(null,'',home());location.reload();
     }catch(e){note(err(e))}
 };
@@ -1704,7 +1710,13 @@ async function boot(){
         if(who()==='owner')await verifyOwner(user,token);
         if(who()==='owner')window.SYNC_RULES_TEXT=JSON.stringify(makeRules(user.uid,user.room),null,2);
         startApp();
-        if(who()==='owner')dvPublishClient().catch(()=>{});
+        if(who()==='owner'){
+            dvPublishClient().catch(()=>{});
+            if(sessionStorage.getItem('dvShowStaff')){
+                sessionStorage.removeItem('dvShowStaff');
+                dvOpen();
+            }
+        }
         const check=()=>{if(!blocked&&!document.hidden) (who()==='member'?checkMember():fresh()).catch(()=>{})};
         setInterval(check,30000);
         window.addEventListener('online',check);
@@ -1772,6 +1784,21 @@ window.dvCopy=async id=>{
     try{await navigator.clipboard.writeText(box.value);note(id==='dvRules'?'Правила скопированы.':'Ссылка скопирована. Отправьте её сотруднику, а код сообщите отдельно.')}
     catch{box.focus();box.select();note('Выберите «Копировать» в меню браузера.')}
 };
+window.dvActivate=async()=>{
+    if(who()!=='owner'||!matches(user))return;
+    if(!confirm('Старые подключения сотрудников перестанут синхронизироваться. Убедитесь, что все устройства закончили сохранение. Включить защиту?'))return;
+    try{
+        await fresh();
+        await access();
+        await dvPublishClient();
+        const c=read('app_client_cfg_v1');
+        if(!c?.on||!roomOK(c.pubRoom)||c.pubRoom===user.room)throw Error('Проверьте клиентскую ссылку на основном устройстве перед переключением.');
+        const pub=await db(user,'dvPublic');
+        if(!pub?.[c.pubRoom])throw Error('Не удалось подтвердить клиентскую ссылку.');
+        await db(user,'dvEnabled','PUT',true);
+        await dvList();
+    }catch(e){note(err(e))}
+};
 let latest=0;
 window.dvList=async()=>{
     if(who()!=='owner'||!by('dvControls'))return;
@@ -1780,6 +1807,12 @@ window.dvList=async()=>{
     try{
         const data=(await access())||{};
         const test=await originalFetch(user.base+'/rooms/'+user.room+'/_global/records/workspaces/list.json?shallow=true',{cache:'no-store'});
+        if(test.ok&&user.base===dvProject&&seq===latest){
+            verified=false;
+            by('dvControls').hidden=true;
+            by('dvStatus').innerHTML='<p><b>Владелец подтверждён.</b> Пока защита выключена, старые подключения продолжают работать. Дождитесь окончания синхронизации на всех устройствах. После включения сотрудникам нужны новые приглашения.</p>'+button('Включить защиту','dvActivate()');
+            return;
+        }
         if(![401,403].includes(test.status))throw Error('Рабочая комната доступна без авторизации.');
         if(seq!==latest)return;
         verified=true;
