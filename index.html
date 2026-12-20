@@ -3188,10 +3188,12 @@
 
         function openSettings() {
             renderSettingsForm();
+            document.getElementById('settingsContainer').scrollTop = 0;
             document.getElementById('settingsModal').classList.add('modal-visible');
         }
 
         function closeSettingsModal() {
+            document.getElementById('staffSettingsCard')?.remove();
             document.getElementById('settingsModal').classList.remove('modal-visible');
         }
         
@@ -4287,6 +4289,7 @@
 
             // ---- Сборка по категориям ----
             const html =
+                staffSettingsHtml() +
                 settingsCategoryHtml('sync', '☁ Синхронизация устройств', 'ссылка на базу Firebase, код комнаты и правила: все устройства работают как одно целое', syncSettingsHtml()) +
                 settingsCategoryHtml('devlog', '📜 История устройств', 'кто и когда заходил, действия, время в сети, фильтры', devlogSettingsHtml()) +
                 settingsCategoryHtml('client', '📱 Экран клиента', 'ссылка и QR для клиентов, кнопки разделов, кнопки-ссылки, фон, названия устройств', clientSettingsHtml()) +
@@ -7845,7 +7848,7 @@ function restoreAllChecks() {
         pill = document.createElement('div');
         pill.id = 'syncPill';
         pill.style.cssText = 'position:absolute;left:8px;top:8px;z-index:900;padding:2px 9px;border-radius:999px;font:700 12px/1.5 Segoe UI,Roboto,Arial,sans-serif;color:#fff;opacity:.92;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.3);white-space:nowrap;';
-        pill.onclick = () => { if (S.on) { resync(); } else if (typeof openSettings === 'function') openSettings(); };
+        pill.onclick = () => { if (S.on) { resync(); } else if (typeof openSettings === 'function') requestPassword(openSettings); };
         document.body.appendChild(pill);
         window.addEventListener('resize', () => setStatus(S.status, S.errMsg));
         window.addEventListener('orientationchange', () => setTimeout(placePill, 200));
@@ -8365,15 +8368,51 @@ function restoreAllChecks() {
     window.addEventListener('hashchange', inviteShortcut);
     document.addEventListener('DOMContentLoaded', inviteShortcut);
     window.addEventListener('pagehide', window.closeStaffInvite);
-    window.syncCopyLink = function () {
+    window.staffSettingsHtml = function () {
+        const link = window.syncBuildLink();
+        const onlineSite = /^https?:$/.test(location.protocol);
+        const content = link && onlineSite ? `
+            <textarea id="staffSettingsUrl" class="settings-input" aria-label="Ссылка для сотрудника" readonly rows="3"
+                style="width:100%;box-sizing:border-box;resize:vertical;min-height:5rem;overflow-wrap:anywhere;font-size:.88rem;margin:.5rem 0 0"
+                onclick="this.select()">${esc(link)}</textarea>
+            <button type="button" class="settings-action-btn" style="background:#0f766e;color:white;margin:.4rem 0"
+                onclick="syncCopyLink(true)">Скопировать ссылку для сотрудника</button>
+            <div id="staffSettingsState" role="status" style="font-size:.9rem;font-weight:600;color:#065f46"></div>
+            <div style="font-size:.86rem;color:#334155">Ссылка даёт доступ к таймерам, сменам и чекам. Отправляйте её только сотрудникам.</div>`
+            : `<div style="font-size:.9rem;margin-top:.4rem;color:#334155">${onlineSite
+                ? 'Ссылка появится после подключения базы в разделе «Синхронизация устройств». Если база уже подключена, откройте настройки в том же браузере.'
+                : 'Откройте программу на GitHub Pages в браузере с настроенной синхронизацией.'}</div>`;
+        return `<div id="staffSettingsCard" class="settings-group" style="background:#f0fdfa;border:1px solid #99f6e4;border-radius:.85rem;padding:.9rem;margin-bottom:.75rem">
+            <div style="font-weight:800;font-size:1.08rem;color:#115e59">🔗 Ссылка для сотрудника</div>${content}
+        </div>`;
+    };
+    window.syncCopyLink = function (inline = false) {
         if (!window.syncGetConfig()) { alert('Сначала включите и сохраните подключение к базе.'); return; }
         if (location.protocol !== 'http:' && location.protocol !== 'https:') { alert('Ссылка работает только когда программа открыта по адресу из интернета (GitHub Pages, Netlify и т.п.). Сейчас она открыта как файл на устройстве: откройте сайт (например, на GitHub Pages) и создайте ссылку там, либо используйте файл настроек (Перенос настроек).'); return; }
         const link = window.syncBuildLink();
-        const box = document.getElementById('staffUrl');
-        if (box.value !== link) { window.closeStaffInvite(); alert('Подключение изменилось. Откройте рабочую ссылку заново.'); return; }
-        const done = () => { document.getElementById('staffCopyState').textContent = 'Скопировано. Отправьте ссылку на новое устройство.'; };
-        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done).catch(() => { prompt('Скопируйте ссылку:', link); });
-        else prompt('Скопируйте ссылку:', link);
+        const box = document.getElementById(inline ? 'staffSettingsUrl' : 'staffUrl');
+        const status = document.getElementById(inline ? 'staffSettingsState' : 'staffCopyState');
+        if (!box || box.value !== link) {
+            if (inline) {
+                if (box) box.value = link;
+                if (status) status.textContent = 'Подключение изменилось. Проверьте ссылку и нажмите ещё раз.';
+            } else {
+                window.closeStaffInvite();
+                alert('Подключение изменилось. Откройте рабочую ссылку заново.');
+            }
+            return;
+        }
+        const done = () => { if (box.value === link) status.textContent = 'Скопировано. Отправьте ссылку сотруднику.'; };
+        const manual = () => {
+            if (box.value !== link) return;
+            box.focus();
+            box.select();
+            status.textContent = 'Ссылка выделена. Выберите «Копировать» в меню браузера.';
+        };
+        try {
+            if (navigator.clipboard?.writeText) navigator.clipboard.writeText(link).then(done, manual);
+            else manual();
+        } catch (e) { manual(); }
     };
     function handleConnectHash() {
         const m = /^#connect=(.+)$/.exec(location.hash || '');
