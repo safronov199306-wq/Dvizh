@@ -17,7 +17,7 @@
         stored = !staff && !!localStorage.getItem(SK);
     } catch (e) {}
     window.__CLIENT_STAFF = staff;
-    window.__CLIENT_MODE = hasHash || stored;
+    window.__CLIENT_MODE = hasHash || (stored && !/^#connect=/.test(location.hash));
     if (window.__CLIENT_MODE) document.documentElement.classList.add('client-mode');
 })();
 </script>
@@ -1151,12 +1151,27 @@
                 <button class="modal-close" onclick="closePasswordModal()">&times;</button>
             </div>
             <div style="margin-bottom: 1rem;">
+                <div id="password-reason" hidden style="margin-bottom:.75rem;color:#475569;font-weight:600;overflow-wrap:anywhere"></div>
                 <input type="password" id="modal-password-input" class="settings-input" placeholder="Пароль..." style="font-size: 1.5rem; text-align: center;">
             </div>
             <div style="display: flex; flex-direction: column; gap: 0.5rem;">
                 <button id="modal-password-submit" class="settings-action-btn save-btn">Подтвердить</button>
                 <button class="settings-action-btn" style="background-color: #6b7280; color: white; font-size: 0.9rem;" onclick="resetMasterPasswordFromModal()">Не помню пароль</button>
             </div>
+        </div>
+    </div>
+
+    <div id="staffInvite" class="modal-overlay" style="z-index:1600" onclick="if(event.target===this) closeStaffInvite()">
+        <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="staffTitle" style="box-sizing:border-box;overflow:auto;max-width:480px">
+            <div class="modal-header">
+                <div id="staffTitle" class="modal-title">Рабочее устройство</div>
+                <button class="modal-close" aria-label="Закрыть" onclick="closeStaffInvite()">&times;</button>
+            </div>
+            <p style="color:#334155;margin:0 0 .6rem">Отправьте эту ссылку только сотруднику. Она даёт доступ к общей базе, включая смены и чеки.</p>
+            <textarea class="settings-input" id="staffUrl" aria-label="Рабочая ссылка" readonly rows="4" style="box-sizing:border-box;resize:vertical;min-height:6rem" onclick="this.select()"></textarea>
+            <button class="settings-action-btn save-btn" onclick="syncCopyLink()">Скопировать рабочую ссылку</button>
+            <div id="staffCopyState" role="status" style="color:#065f46;margin:.5rem 0"></div>
+            <div style="font-size:.92rem;color:#475569">На новом устройстве откройте ссылку в браузере, подтвердите подключение и задайте имя, например «Касса 2». Дождитесь загрузки таймеров.</div>
         </div>
     </div>
 
@@ -1627,22 +1642,28 @@
                     `Чеки, смены и статистика не изменятся.` + (typeof data.adminPassword === 'string' ? '\nПароль администратора тоже будет заменён.' : '');
                 const syncIn = (data.sync && typeof data.sync.url === 'string' && /^https?:\/\//i.test(data.sync.url) && typeof data.sync.room === 'string' && /^[A-Za-z0-9_-]{1,60}$/.test(data.sync.room)) ? data.sync : null;
                 if (!confirm(msg + (syncIn ? '\n\nТакже будет подключена облачная база (комната «' + syncIn.room + '»), и все данные подтянутся из облака.' : ''))) return;
-                if (syncIn && window.syncApplyConfig) window.syncApplyConfig(syncIn);
+                const applyImport = () => {
+                    if (syncIn && window.syncApplyConfig) window.syncApplyConfig(syncIn);
 
-                data.workspaces.forEach(w => {
-                    if (w.settings) __ls.set.call(localStorage, wsPrefixFor(w.id) + STORAGE_KEY_SETTINGS, JSON.stringify(w.settings));
-                });
-                // Список разделов: сначала как в файле, потом то, чего в файле нет (такие разделы остаются нетронутыми)
-                const fromFile = data.workspaces.map(w => ({ id: w.id, name: (w.name || '').trim() || 'Раздел' }));
-                const extras = workspaces.list.filter(w => !fromFile.some(f => f.id === w.id));
-                const merged = fromFile.concat(extras);
-                if (!merged.some(w => w.id === WS_MAIN_ID)) merged.unshift({ id: WS_MAIN_ID, name: 'Основной' });
-                workspaces.list = merged;
-                if (!workspaces.list.some(w => w.id === workspaces.active)) workspaces.active = WS_MAIN_ID;
-                saveWorkspaces();
-                if (typeof data.adminPassword === 'string' && data.adminPassword) __ls.set.call(localStorage, STORAGE_KEY_PASSWORD, data.adminPassword);
-                alert('Настройки загружены. Программа перезагрузится.');
-                window.location.reload();
+                    data.workspaces.forEach(w => {
+                        if (w.settings) __ls.set.call(localStorage, wsPrefixFor(w.id) + STORAGE_KEY_SETTINGS, JSON.stringify(w.settings));
+                    });
+                    // Список разделов: сначала как в файле, потом то, чего в файле нет (такие разделы остаются нетронутыми)
+                    const fromFile = data.workspaces.map(w => ({ id: w.id, name: (w.name || '').trim() || 'Раздел' }));
+                    const extras = workspaces.list.filter(w => !fromFile.some(f => f.id === w.id));
+                    const merged = fromFile.concat(extras);
+                    if (!merged.some(w => w.id === WS_MAIN_ID)) merged.unshift({ id: WS_MAIN_ID, name: 'Основной' });
+                    workspaces.list = merged;
+                    if (!workspaces.list.some(w => w.id === workspaces.active)) workspaces.active = WS_MAIN_ID;
+                    saveWorkspaces();
+                    if (typeof data.adminPassword === 'string' && data.adminPassword) __ls.set.call(localStorage, STORAGE_KEY_PASSWORD, data.adminPassword);
+                    alert('Настройки загружены. Программа перезагрузится.');
+                    window.location.reload();
+                };
+                const current = window.syncGetConfig?.();
+                if (syncIn && current && (current.url !== syncIn.url || current.room !== syncIn.room)) {
+                    requestPassword(applyImport, 'Импорт изменит рабочее подключение и может изменить ссылку клиента.');
+                } else applyImport();
             };
             reader.readAsText(file);
         }
@@ -3129,7 +3150,10 @@
         }
 
         // --- PASSWORD MODAL LOGIC ---
-        function requestPassword(callback) {
+        function requestPassword(callback, reason = '') {
+            const note = document.getElementById('password-reason');
+            note.textContent = reason;
+            note.hidden = !reason;
             onPasswordSuccess = callback;
             document.getElementById('modal-password-input').value = '';
             document.getElementById('passwordModal').classList.add('modal-visible');
@@ -3139,6 +3163,7 @@
         function closePasswordModal() {
             document.getElementById('passwordModal').classList.remove('modal-visible');
             onPasswordSuccess = null;
+            document.getElementById('modal-password-input').value = '';
         }
 
         document.getElementById('modal-password-submit').addEventListener('click', () => {
@@ -8317,11 +8342,36 @@ function restoreAllChecks() {
         const b64 = btoa(unescape(encodeURIComponent(JSON.stringify({ u: c.url, r: c.room })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
         return location.origin + location.pathname + '#connect=' + b64;
     };
+    window.closeStaffInvite = function () {
+        document.getElementById('staffInvite').classList.remove('modal-visible');
+        document.getElementById('staffUrl').value = '';
+        document.getElementById('staffCopyState').textContent = '';
+    };
+    window.showStaffInvite = function () {
+        const link = window.syncBuildLink();
+        if (!link || !/^https?:/.test(location.protocol)) {
+            alert('Откройте эту страницу в том браузере рабочего устройства, где уже включена синхронизация Firebase.');
+            return;
+        }
+        document.getElementById('staffUrl').value = link;
+        document.getElementById('staffInvite').classList.add('modal-visible');
+    };
+    function inviteShortcut() {
+        if (window.__CLIENT_MODE || location.hash !== '#staff-link') return;
+        history.replaceState(null, '', location.pathname + location.search);
+        if (!window.syncGetConfig()) return window.showStaffInvite();
+        requestPassword(window.showStaffInvite, 'Показать ссылку для подключения рабочего устройства');
+    }
+    window.addEventListener('hashchange', inviteShortcut);
+    document.addEventListener('DOMContentLoaded', inviteShortcut);
+    window.addEventListener('pagehide', window.closeStaffInvite);
     window.syncCopyLink = function () {
         if (!window.syncGetConfig()) { alert('Сначала включите и сохраните подключение к базе.'); return; }
         if (location.protocol !== 'http:' && location.protocol !== 'https:') { alert('Ссылка работает только когда программа открыта по адресу из интернета (GitHub Pages, Netlify и т.п.). Сейчас она открыта как файл на устройстве: откройте сайт (например, на GitHub Pages) и создайте ссылку там, либо используйте файл настроек (Перенос настроек).'); return; }
         const link = window.syncBuildLink();
-        const done = () => alert('Ссылка скопирована. Откройте её на другом устройстве, и оно подключится к базе. Ссылка содержит код комнаты: никому её не показывайте и не выкладывайте в открытый доступ.');
+        const box = document.getElementById('staffUrl');
+        if (box.value !== link) { window.closeStaffInvite(); alert('Подключение изменилось. Откройте рабочую ссылку заново.'); return; }
+        const done = () => { document.getElementById('staffCopyState').textContent = 'Скопировано. Отправьте ссылку на новое устройство.'; };
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done).catch(() => { prompt('Скопируйте ссылку:', link); });
         else prompt('Скопируйте ссылку:', link);
     };
@@ -8332,8 +8382,16 @@ function restoreAllChecks() {
         try { o = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) {}
         history.replaceState(null, '', location.pathname + location.search);
         if (o && validCfg({ url: o.u, room: o.r }) && confirm('Подключить это устройство к облачной базе (комната «' + o.r + '»)?\nПрограмма перезагрузится и загрузит все данные.')) {
-            applyCfg({ url: o.u, room: o.r });
-            location.reload();
+            const connect = () => {
+                applyCfg({ url: o.u, room: o.r });
+                location.reload();
+            };
+            const current = window.syncGetConfig();
+            if (current && (normUrl(current.url) !== normUrl(o.u) || current.room !== o.r)) {
+                requestPassword(connect, 'Заменить текущее рабочее подключение на этом устройстве?');
+                return false;
+            }
+            connect();
             return true;
         }
         return false;
@@ -8396,6 +8454,8 @@ function restoreAllChecks() {
         return `
         <div class="settings-group" style="border-color:#93c5fd;background-color:#eff6ff;">
             <div style="font-size:.9rem;color:#1e3a8a;margin-bottom:.8rem;font-weight:600;">Все устройства с одинаковыми «Базой» и «Кодом комнаты» работают как единое целое: таймеры, смены, чеки, безлимит и настройки обновляются на всех сразу, данные друг друга не затираются. Подключайте сначала основное устройство (с данными), потом остальные.</div>
+            <button class="settings-action-btn" style="background:#0f766e;color:white" onclick="showStaffInvite()">🔗 Подключить рабочее устройство</button>
+            <div style="font-size:.86rem;color:#475569;margin:.4rem 0 .8rem">Здесь можно посмотреть и скопировать ссылку для сотрудника. Для клиентов используйте QR в разделе «Экран клиента».</div>
             <div class="switch-row">
                 <span class="full-label">Включить синхронизацию:</span>
                 <label class="switch"><input type="checkbox" id="sync-on" ${c.on ? 'checked' : ''}><span class="slider"></span></label>
@@ -8408,7 +8468,7 @@ function restoreAllChecks() {
             <input type="text" id="sync-name" class="settings-input" placeholder="Касса / Планшет" value="${esc(window.getDeviceName ? window.getDeviceName() : (c.name || ''))}">
             <button class="settings-action-btn" style="background-color:#2563eb;color:white;" onclick="syncSaveConfig()">💾 Сохранить и подключить</button>
             <button class="settings-action-btn" style="background-color:#059669;color:white;" onclick="syncTest()">🔌 Проверить связь с базой</button>
-            <button class="settings-action-btn" style="background-color:#0891b2;color:white;" onclick="syncCopyLink()">🔗 Скопировать ссылку для подключения другого устройства</button>
+
             <div id="sync-test-result" style="font-size:.85rem;margin:.4rem 0;font-weight:600;"></div>
             <div style="font-size:.85rem;color:#1e3a8a;margin:.6rem 0 .3rem;font-weight:700;">Правила для Firebase (вставить в Realtime Database → Правила → Опубликовать):</div>
             <textarea id="sync-rules" class="settings-input" style="height:170px;font-family:monospace;font-size:.72rem;" readonly>${esc(window.SYNC_RULES_TEXT)}</textarea>
@@ -8427,11 +8487,16 @@ function restoreAllChecks() {
         const room = document.getElementById('sync-room').value.trim().replace(/[^A-Za-z0-9_-]/g, '');
         if (on && (!url || !room)) { alert('Укажите ссылку на базу и код комнаты (латиница, цифры, - и _).'); return; }
         const c = loadCfg();
-        c.on = on; c.url = url; c.room = room; c.name = document.getElementById('sync-name').value.trim();
-        if (c.name.length >= 2 && window.setDeviceName) window.setDeviceName(c.name);
-        __ls.set.call(localStorage, CFG_KEY, JSON.stringify(c));
-        alert(on ? 'Подключение сохранено. Страница перезагрузится и начнёт синхронизацию.' : 'Синхронизация выключена. Страница перезагрузится.');
-        location.reload();
+        const changed = c.on && (!on || normUrl(c.url) !== url || c.room !== room);
+        const save = () => {
+            c.on = on; c.url = url; c.room = room; c.name = document.getElementById('sync-name').value.trim();
+            if (c.name.length >= 2 && window.setDeviceName) window.setDeviceName(c.name);
+            __ls.set.call(localStorage, CFG_KEY, JSON.stringify(c));
+            alert(on ? 'Подключение сохранено. Страница перезагрузится и начнёт синхронизацию.' : 'Синхронизация выключена. Страница перезагрузится.');
+            location.reload();
+        };
+        if (changed) requestPassword(save, 'Изменить подключение Firebase? Это может повлиять на клиентский QR-код.');
+        else save();
     };
     // Проверка правил Firebase: сервер должен ОТКЛОНЯТЬ запись с меньшим номером версии (_rev).
     // Если принимает, любое «отставшее» устройство может затереть свежие данные.
@@ -9083,14 +9148,13 @@ function restoreAllChecks() {
         p.innerHTML = bgInner();
     }
     window.cvsSet = function (k, v) {
-        if (k === 'bg.opacity') D.bg.opacity = +v; else if (k === 'bg.color') D.bg.color = v; else if (k === 'bg.url') { D.bg.url = v.trim(); if (v.trim()) D.bg.img = ''; } else D[k] = v;
-        if (k === 'pubRoom') siteLinks();
+        if (k === 'pubRoom' || k === 'site') return;
         if (k === 'on') {
-            const id = ident();
-            if (v && id.on && D.pubRoom === id.room) { alert('Код для клиентов не должен совпадать с кодом рабочей комнаты. Нажмите «Новый код».'); D.on = false; const c = $('cvs-on'); if (c) c.checked = false; return; }
-            window.cvsCommit();
-            const s = $('cvs-status'); if (s) s.textContent = v ? 'Публикация включена и сохранена.' : 'Публикация выключена и сохранена.';
+            $('cvs-on').checked = !!D.on;
+            if (!!D.on === !!v) return;
+            return protectedChange(v ? 'Включить публикацию для клиентов' : 'Выключить публикацию для клиентов', () => ({on: !!v}));
         }
+        if (k === 'bg.opacity') D.bg.opacity = +v; else if (k === 'bg.color') D.bg.color = v; else if (k === 'bg.url') { D.bg.url = v.trim(); if (v.trim()) D.bg.img = ''; } else D[k] = v;
         if (k.startsWith('bg.')) cvsBgPrev();
         const pv = $('cvs-nameprev'); if (pv) { pv.style.fontSize = D.nameSize + 'px'; pv.style.color = D.nameColor; pv.style.background = D.nameBg; }
     };
@@ -9144,16 +9208,69 @@ function restoreAllChecks() {
         ['cvs-link', 'site-link'].forEach(i => { const e = $(i); if (e) e.value = l; });
     }
     function siteMsg(t, bad) { const e = $('site-status'); if (e) { e.textContent = t; e.style.color = bad ? '#b91c1c' : '#134e4a'; } }
-    window.cvsSite = function (v) {
-        const n = normSite(v);
-        if (n === null) { siteMsg('Адрес указан неверно. Пример: https://имя.github.io/репозиторий/', true); return; }
-        D.site = n;
-        const inp = $('site-in'); if (inp && n) inp.value = n;
+    // Сохраняем защищённые поля отдельно от черновика оформления.
+    function savedClient() {
+        try { return JSON.parse(__ls.get.call(localStorage, CKEY) || 'null'); } catch (e) { return null; }
+    }
+    function refreshProtected() {
+        const saved = savedClient();
+        if (saved) {
+            D.site = saved.site || '';
+            D.pubRoom = saved.pubRoom || D.pubRoom;
+            D.on = !!saved.on;
+        }
+        if ($('site-in')) $('site-in').value = D.site || '';
+        if ($('cvs-room')) $('cvs-room').value = D.pubRoom;
+        if ($('cvs-on')) $('cvs-on').checked = !!D.on;
         siteLinks();
-        const ok = window.cvsCommit();
-        siteMsg(n ? (ok ? 'Адрес сохранён. Ссылка и QR для клиентов теперь ведут на этот сайт.' : 'Адрес принят, но не сохранён: проверьте код для клиентов.') : 'Адрес не задан: используется сайт, где открыта программа.', !ok && !!n);
+    }
+    function protectedChange(reason, edit) {
+        const draft = D;
+        requestPassword(() => {
+            if (D !== draft) return;
+            refreshProtected();
+            const patch = edit();
+            if (!patch) return;
+            const next = Object.assign({}, savedClient() || D, patch);
+            if (!/^[A-Za-z0-9_-]{6,60}$/.test(next.pubRoom || '')) {
+                alert('Код должен содержать от 6 до 60 символов. Используйте латинские буквы, цифры, дефис или подчёркивание.');
+                return;
+            }
+            const id = ident();
+            if (id.on && next.pubRoom === id.room && (next.on || patch.pubRoom)) {
+                alert('Код для клиентов должен отличаться от кода рабочей комнаты.');
+                return;
+            }
+            try { localStorage.setItem(CKEY, JSON.stringify(next)); }
+            catch (e) { alert('Не удалось сохранить изменение. Проверьте свободное место.'); return; }
+            refreshProtected();
+            const msg = patch.site !== undefined ? 'Адрес клиентского сайта сохранён.' :
+                patch.pubRoom ? 'Код изменён. Скопируйте новую ссылку и обновите QR-код.' :
+                next.on ? 'Публикация включена.' : 'Публикация выключена.';
+            siteMsg(msg, false);
+            if ($('cvs-status')) $('cvs-status').textContent = msg;
+            if (next.on) mirrorActive(true).then(() => mirrorOthers(true));
+        }, reason);
+    }
+    window.cvsEditRoom = function (generate = false) {
+        protectedChange(generate ? 'Создать новый код для клиентского QR' : 'Изменить код клиентской ссылки', () => {
+            const code = generate ? 'c' + rnd(12) : prompt('Новый код для клиентов', D.pubRoom);
+            if (code === null || code.trim() === D.pubRoom) return;
+            if (!confirm('Изменить ссылку? Для клиентов потребуется новый QR-код.')) return;
+            return { pubRoom: code.trim() };
+        });
     };
-    window.cvsSiteReset = function () { const inp = $('site-in'); if (inp) inp.value = ''; window.cvsSite(''); };
+    window.cvsEditSite = function (reset = false) {
+        protectedChange(reset ? 'Сбросить адрес клиентского сайта' : 'Изменить адрес клиентского сайта', () => {
+            const value = reset ? '' : prompt('Адрес клиентского сайта', D.site || defaultBase());
+            if (value === null) return;
+            const site = normSite(value);
+            if (site === null) { alert('Неверный адрес сайта.'); return; }
+            if (site === (D.site || '')) return;
+            if (!confirm('Использовать адрес ' + (site || defaultBase()) + ' для клиентской ссылки?')) return;
+            return { site };
+        });
+    };
     window.cvsSiteOpen = function () {
         const l = window.cvClientLink(D);
         if (!l) { alert('Сначала включите и сохраните подключение к базе (раздел ☁ Синхронизация).'); return; }
@@ -9184,24 +9301,23 @@ function restoreAllChecks() {
             <div style="font-size:.9rem;color:#1e3a8a;margin-bottom:.6rem;font-weight:600;">Адрес сайта, на который ведут ссылка и QR-код для клиентов. Например, программу можно выложить в другой репозиторий на GitHub: загрузите туда этот же файл index.html (в корень репозитория), включите GitHub Pages, а адрес вида https://имя.github.io/репозиторий/ впишите ниже. Данные клиент берёт из облака, поэтому с любого сайта увидит те же таймеры.</div>
             ${warn}
             <label class="settings-label">Адрес сайта (пусто = там, где сейчас открыта программа):</label>
-            <input type="text" id="site-in" ${inp} placeholder="https://имя.github.io/репозиторий/" value="${esc(D.site || '')}" onchange="cvsSite(this.value)">
+            <input type="text" id="site-in" ${inp} placeholder="https://имя.github.io/репозиторий/" value="${esc(D.site || '')}" readonly>
+            <button class="settings-action-btn" style="background:#334155;color:white" onclick="cvsEditSite()">🔒 Изменить адрес сайта</button>
             <div style="font-size:.8rem;color:#475569;margin-bottom:.4rem;">Сейчас по умолчанию: ${esc(defaultBase())}</div>
             <label class="settings-label">Ссылка для клиентов (из неё сделайте QR-код):</label>
             <input type="text" id="site-link" ${inp} readonly value="${esc(window.cvClientLink(D))}">
             <button class="settings-action-btn" style="background:#0891b2;color:#fff;" onclick="cvsCopyLink()">📋 Скопировать ссылку</button>
             <button class="settings-action-btn" style="background:#2563eb;color:#fff;" onclick="cvsSiteCheck()">🔍 Проверить адрес</button>
             <button class="settings-action-btn" style="background:#059669;color:#fff;" onclick="cvsSiteOpen()">↗ Открыть ссылку клиента</button>
-            <button class="settings-action-btn" style="background:#64748b;color:#fff;" onclick="cvsSiteReset()">↩ Вернуть адрес по умолчанию</button>
+            <button class="settings-action-btn" style="background:#64748b;color:#fff;" onclick="cvsEditSite(true)">🔒 Вернуть адрес по умолчанию</button>
             <div id="site-status" style="font-size:.85rem;font-weight:600;color:#134e4a;margin:.3rem 0;"></div>
             <div style="font-size:.8rem;color:#475569;">Если вы обновляете программу, не забудьте выложить новый index.html и в тот репозиторий: клиентский экран работает на том файле, который открыт по ссылке.</div>
         </div>`;
     };
     window.cvsBgClear = function () { D.bg.img = ''; D.bg.url = ''; const u = $('cvs-bgurl'); if (u) u.value = ''; cvsBgPrev(); };
-    window.cvsNewCode = function () {
-        if (!confirm('Создать новый код для клиентов? Старые QR-коды и ссылки перестанут показывать таймеры, нужно будет заново сделать QR.')) return;
-        D.pubRoom = 'c' + rnd(12); $('cvs-room').value = D.pubRoom; window.cvsSet('pubRoom', D.pubRoom);
-    };
     window.cvsCopyLink = function () {
+        if (!savedClient() && !window.cvsCommit()) { alert('Сначала сохраните настройки клиента.'); return; }
+        refreshProtected();
         const l = window.cvClientLink(D);
         if (!l) { alert('Сначала включите и сохраните подключение к базе (раздел ☁ Синхронизация).'); return; }
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(l).then(() => alert('Ссылка скопирована. Сделайте из неё QR-код.')).catch(() => prompt('Скопируйте ссылку:', l));
@@ -9210,12 +9326,14 @@ function restoreAllChecks() {
     // Тихое сохранение (без окон): переключатель и «Сохранить и перезагрузить» в общих настройках
     window.cvsCommit = function () {
         if (!D) return false;
+        refreshProtected();
         if (!/^[A-Za-z0-9_-]{6,60}$/.test(D.pubRoom || '')) return false;
         try { localStorage.setItem(CKEY, JSON.stringify(D)); } catch (e) { return false; }
         try { mirrorActive(true); } catch (e) {}
         return true;
     };
     window.cvsSave = function () {
+        refreshProtected();
         if (!/^[A-Za-z0-9_-]{6,60}$/.test(D.pubRoom || '')) { alert('Код для клиентов: латиница, цифры, - и _, от 6 знаков.'); return; }
         const id = ident();
         if (id.on && D.pubRoom === id.room) { alert('Код для клиентов не должен совпадать с кодом рабочей комнаты. Нажмите «Новый код».'); return; }
@@ -9246,8 +9364,12 @@ function restoreAllChecks() {
             <div class="switch-row"><span class="full-label">Публиковать данные для клиентов:</span>
               <label class="switch"><input type="checkbox" id="cvs-on" ${D.on ? 'checked' : ''} onchange="cvsSet('on',this.checked)"><span class="slider"></span></label></div>
             <label class="settings-label">Код для клиентов (отдельная публичная комната, не равна рабочему коду):</label>
-            <input type="text" id="cvs-room" ${inp} value="${esc(D.pubRoom)}" onchange="cvsSet('pubRoom',this.value.replace(/[^A-Za-z0-9_-]/g,''))">
-            <button class="settings-action-btn" style="background:#64748b;color:#fff;" onclick="cvsNewCode()">🔄 Новый код</button>
+            <input type="text" id="cvs-room" ${inp} readonly value="${esc(D.pubRoom)}">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:.45rem">
+                <button class="settings-action-btn" style="background:#334155;color:white" onclick="cvsEditRoom()">🔒 Изменить код</button>
+                <button class="settings-action-btn" style="background:#64748b;color:white" onclick="cvsEditRoom(true)">🔒 Новый код</button>
+            </div>
+            <div style="font-size:.85rem;color:#475569;margin:.5rem 0">Для смены кода или отключения публикации потребуется пароль администратора. Копирование сохраняет текущий QR-код.</div>
             <label class="settings-label">Ссылка для клиентов (из неё сделайте QR-код):</label>
             <input type="text" id="cvs-link" ${inp} readonly value="${esc(window.cvClientLink(D))}">
             <button class="settings-action-btn" style="background:#0891b2;color:#fff;" onclick="cvsCopyLink()">📋 Скопировать ссылку</button>
