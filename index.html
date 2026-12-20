@@ -4701,6 +4701,7 @@
             return Date.now() + '-' + Math.random().toString(36).slice(2);
         }
         function rememberClose(t) {
+            if (t.session.sessionId) window.queueRental?.(t, 'closed');
             const sid = t.session.sessionId;
             if (sid && !t.closedIds?.includes(sid)) t.closedIds = [...(t.closedIds || []), sid];
         }
@@ -4756,6 +4757,10 @@
                         }
                     }
                 }
+            }
+            // Записываем действие вместе с таймером до первого сетевого запроса.
+            if (sessionId && t.session.sessionId === sessionId && !htmlContent.includes('type-reset-nocheck')) {
+                window.queueRental?.(t, 'active');
             }
             t.history.unshift(entry);
             saveTimerState();
@@ -6004,6 +6009,9 @@ function clearCurrentHistory() {
             };
             A.elements.display.textContent = formatTimeShort(A.config.MS);
 
+            A.movedRental = sid;
+            B.movedRental = undefined;
+            window.queueRental?.(A, 'moved', sid);
             const clock = swapClock;
             logHistory(B.id, `<div class="log-item type-ext" style="color: #b45309;">🔄 Замена устройства: Таймер ${A.id} → Таймер ${B.id} (${clock})</div>`, sid);
             logHistory(A.id, `<div class="log-item type-ext" style="color: #b45309;">🔄 Аренда передана на Таймер ${B.id} (${clock})</div>`, null);
@@ -6262,7 +6270,7 @@ function clearCurrentHistory() {
                 alarmsTriggered: t.alarmsTriggered, isStatusOpen: t.isStatusOpen,
                 isInfinity: t.isInfinity, // SAVE Infinity State
                 overtimeEnabled: t.overtimeEnabled, // SAVE Overtime Flag
-                history: t.history, closedIds: t.closedIds,
+                history: t.history, closedIds: t.closedIds, _outbox: t._outbox, movedRental: t.movedRental,
                 session: {
                     startTime: t.session.startTime,
                     initialLimit: t.session.initialLimit,
@@ -7295,6 +7303,8 @@ function restoreAllChecks() {
                             t.isStatusOpen = savedT.isStatusOpen || false;
                             t.history = savedT.history || [];
                             t.closedIds = savedT.closedIds;
+                            t._outbox = savedT._outbox;
+                            t.movedRental = savedT.movedRental;
                             
                             t.session.startTime = savedT.session?.startTime || null;
                             t.session.initialLimit = savedT.session?.initialLimit || 0;
@@ -7503,7 +7513,7 @@ function restoreAllChecks() {
         clientcfg: { sig: defSig },
         timers: {
             store: o => {   // моменты времени уходят в облако в серверном времени
-                const c = JSON.parse(JSON.stringify(o)); delete c.isStatusOpen;
+                const c = JSON.parse(JSON.stringify(o)); delete c.isStatusOpen; delete c._outbox;
                 const off = (window.TimeSync && window.TimeSync.off) || 0;
                 if (c.lastStartTime) c.lastStartTime += off;
                 if (c.session && c.session.pauseStart) c.session.pauseStart += off;
@@ -7511,7 +7521,7 @@ function restoreAllChecks() {
                 return c;
             },
             sig: o => {
-                const c = { ...o }; delete c.isStatusOpen;
+                const c = { ...o }; delete c.isStatusOpen; delete c._outbox;
                 if (c.isRunning) { const n = (c.lastStartTime || 0) - (c.elapsedTime || 0); delete c.elapsedTime; delete c.lastStartTime; return { s: canon(c), n }; }
                 return { s: canon(c), n: null };
             },
@@ -7546,7 +7556,7 @@ function restoreAllChecks() {
         const known = new Set(b.closedIds);
         return a.closedIds.some(id => !known.has(id));
     }
-    function merge3Timer(base, local, remote) {
+    function merge3Timer(base, local, remote, keepLocal = false) {
         // Закрытие относится к запуску, даже если его чек позже удалили.
         const closed = new Set([...(local.closedIds || []), ...(remote.closedIds || [])]);
         const staleLocal = closed.has(local.session?.sessionId);
@@ -7557,13 +7567,15 @@ function restoreAllChecks() {
         const same = (a, b) => sameSig('timers', sigOf('timers', strip(a)), sigOf('timers', strip(b)));
         const lch = base && !same(local, base), rch = base && !same(remote, base);
         let group, conflict = false;
-        if (staleRemote && !staleLocal) group = local;
+        if (local._outbox?.action === 'closed' && remote.session?.sessionId &&
+            remote.session.sessionId !== local._outbox.sid && !staleRemote) group = remote;
+        else if (staleRemote && !staleLocal) group = local;
         else if (staleLocal && !staleRemote) group = remote;
         else if (staleLocal && staleRemote) {
             group = { ...remote, isRunning: false, lastStartTime: null, elapsedTime: 0,
                 isFixedPayment: false, isInfinity: false, session: { startTime: null, sessionId: null } };
         }
-        else if (lch && !rch) group = local;
+        else if (keepLocal || (lch && !rch)) group = local;
         else if (!lch) group = remote;
         else { group = remote; conflict = !same(local, remote); }
         const key = it => it.sessionId && it.html?.includes('type-summary')
@@ -7575,12 +7587,15 @@ function restoreAllChecks() {
             if (out.has(k)) return;
             const closing = (staleLocal && it.sessionId === local.session?.sessionId) ||
                 (staleRemote && it.sessionId === remote.session?.sessionId);
-            if (!closing && B.has(k) && (!L.has(k) || !R.has(k))) return;   // кто-то из двоих удалил
+            const inFlight = keepLocal && it.sessionId === local._outbox?.sid && L.has(k);
+            if (!closing && !inFlight && B.has(k) && (!L.has(k) || !R.has(k))) return;   // кто-то из двоих удалил
             out.set(k, it);
         });
         take(R);
         // После перезагрузки нет общей копии. Не возвращаем из старой истории удалённые чеки.
         if (base) take(L);
+        else if (keepLocal) take(new Map([...L].filter(([, h]) =>
+            h.sessionId === local._outbox?.sid || (closed.has(h.sessionId) && !remoteClosed.has(h.sessionId)))));
         else if (localClose) take(new Map([...L].filter(([, h]) =>
             closed.has(h.sessionId) && !remoteClosed.has(h.sessionId))));
         const history = Array.from(out.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
@@ -7619,6 +7634,8 @@ function restoreAllChecks() {
         if (s.alarmsTriggered) t.alarmsTriggered = s.alarmsTriggered;
         t.history = s.history || [];
         t.closedIds = s.closedIds;
+        t._outbox = s._outbox;
+        t.movedRental = s.movedRental;
         const ss = s.session || {};
         t.session.startTime = ss.startTime || null;
         t.session.initialLimit = ss.initialLimit || 0;
@@ -7755,10 +7772,46 @@ function restoreAllChecks() {
 
     // ---------- Состояние ----------
     const S = {
-        on: false, base: '', room: '', ws: 'main', es: {}, tree: {}, rev: {}, sig: {}, bobj: {}, beat: {}, pending: new Set(), recheck: new Set(),
+        on: false, base: '', room: '', ws: 'main', es: {}, tree: {}, received: {}, rev: {}, sig: {}, bobj: {}, beat: {}, pending: new Set(), recheck: new Set(),
         applying: false, flushT: null, reconT: {}, lastRaw: {}, cnt: { pend: {} }, inflight: 0, status: 'off', errMsg: '', retryT: null
     };
     const wsUrl = ws => `${S.base}/rooms/${enc(S.room)}/${enc(ws)}`;
+
+    // Локальная очередь: последняя версия каждого таймера и её маркер
+    // записываются одним setItem. Маркер никогда не передаётся в Firebase.
+    const queueScope = () => JSON.stringify([S.base, S.room, S.ws]);
+    const queued = t => t?._outbox?.scope === queueScope() ? t._outbox : null;
+    const collisions = new Set();
+    const ready = new Set();
+    window.queueRental = (t, action, sid = t.session.sessionId) => {
+        if (!S.on || S.applying || !sid) return;
+        t._outbox = { token: rnd() + Date.now(), scope: queueScope(), sid, action };
+        collisions.delete(String(t.id));
+    };
+    function acknowledge(key, token) {
+        if (!token) return;
+        const live = timers.find(t => String(t.id) === key);
+        if (live?._outbox?.token !== token) return; // уже есть следующее действие
+        delete live._outbox;
+        collisions.delete(key);
+        try {
+            const state = pj(readRaw(TIMER_STATE_STORAGE_KEY), []);
+            const row = state.find(t => String(t.id) === key);
+            if (row?._outbox?.token === token) {
+                delete row._outbox;
+                writeRaw(TIMER_STATE_STORAGE_KEY, JSON.stringify(state));
+            }
+        } catch (e) { console.warn('Подтверждение будет повторено при следующем сохранении', e); }
+    }
+    function pendingRentals() {
+        return typeof timers === 'undefined' ? [] : timers.filter(queued);
+    }
+    // Не даём зависшему запросу навсегда заблокировать очередь.
+    function request(url, options = {}) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 15000);
+        return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timeout));
+    }
 
     // ---------- Индикатор ----------
     let pill = null;
@@ -7767,7 +7820,7 @@ function restoreAllChecks() {
         pill = document.createElement('div');
         pill.id = 'syncPill';
         pill.style.cssText = 'position:absolute;left:8px;top:8px;z-index:900;padding:2px 9px;border-radius:999px;font:700 12px/1.5 Segoe UI,Roboto,Arial,sans-serif;color:#fff;opacity:.92;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.3);white-space:nowrap;';
-        pill.onclick = () => { if (S.on) { S.lastRaw = {}; reconAllActive(true); } else if (typeof openSettings === 'function') openSettings(); };
+        pill.onclick = () => { if (S.on) { resync(); } else if (typeof openSettings === 'function') openSettings(); };
         document.body.appendChild(pill);
         window.addEventListener('resize', () => setStatus(S.status, S.errMsg));
         window.addEventListener('orientationchange', () => setTimeout(placePill, 200));
@@ -7802,8 +7855,15 @@ function restoreAllChecks() {
             error: ['#dc2626', '☁ Ошибка', 'Ошибка синхронизации: ' + (msg || '')],
             off: ['#6b7280', '☁ Выкл', 'Синхронизация выключена']
         };
+        const waiting = pendingRentals();
+        if (waiting.length && st !== 'error' && st !== 'off') {
+            const conflict = waiting.some(t => collisions.has(String(t.id)));
+            map.wait = [conflict ? '#b91c1c' : '#b45309', (conflict ? '⚠ ' : '☁ ↑') + waiting.length,
+                'На устройстве, ждут подтверждения: ' + waiting.map(t => t.id).join(', ')];
+            st = 'wait';
+        }
         const m = map[st] || map.off;
-        pill.style.background = m[0]; pill.textContent = (window.innerWidth < 520) ? '☁' : m[1]; pill.title = m[2] + ' (нажмите, чтобы пересверить)';
+        pill.style.background = m[0]; pill.textContent = (window.innerWidth < 520 && st !== 'wait') ? '☁' : m[1]; pill.title = m[2] + ' (нажмите, чтобы пересверить)';
         placePill();
     }
     function banner(text, btnText, fn) {
@@ -7822,7 +7882,7 @@ function restoreAllChecks() {
 
     // ---------- Сеть ----------
     async function http(method, url, body) {
-        const r = await fetch(url + (url.includes('?') ? '&' : '?') + 'print=silent', { method, body: body === undefined ? undefined : JSON.stringify(body) });
+        const r = await request(url + (url.includes('?') ? '&' : '?') + 'print=silent', { method, body: body === undefined ? undefined : JSON.stringify(body) });
         return r;
     }
     function persistRev(ws) {
@@ -7859,6 +7919,9 @@ function restoreAllChecks() {
             S.beat[ws] = Date.now();
             try {
                 const d = JSON.parse(ev.data);
+                if (S.es[ws] !== es) return;
+                S.received[ws] = (S.received[ws] || 0) + 1;
+                if (!merge && (!d.path || d.path === '/')) ready.add(ws);
                 S.tree[ws] = setAt(S.tree[ws], d.path || '/', d.data === undefined ? null : d.data, merge) || {};
                 scheduleRecon(ws);
             } catch (e) { console.error('sync event error', e); }
@@ -7870,17 +7933,24 @@ function restoreAllChecks() {
         es.onerror = () => {
             if (es.readyState === 2) { // закрыт браузером - пробуем заново
                 setStatus('offline');
-                clearTimeout(S.retryT);
-                S.retryT = setTimeout(() => { if (S.on) openStream(ws); }, 8000);
+                clearTimeout(S['reopen_' + ws]);
+                S['reopen_' + ws] = setTimeout(() => { if (S.on && S.es[ws] === es) openStream(ws); }, 8000);
             } else setStatus('offline');
         };
     }
 
     // Полная пересверка с облаком: берём свежее дерево напрямую (поток событий на телефоне мог «заснуть» молча)
     async function refetchTree(ws) {
+        const tree = S.tree[ws], at = S.received[ws];
         try {
-            const r = await fetch(wsUrl(ws) + '.json');
-            if (r.ok) { S.tree[ws] = (await r.json()) || {}; return true; }
+            const r = await request(wsUrl(ws) + '.json', {cache: 'no-store'});
+            if (r.ok) {
+                const snapshot = (await r.json()) || {};
+                if (S.tree[ws] !== tree || S.received[ws] !== at) return true;
+                S.tree[ws] = snapshot;
+                ready.add(ws);
+                return true;
+            }
         } catch (e) {}
         return false;
     }
@@ -7905,6 +7975,7 @@ function restoreAllChecks() {
     function reconAllActive(force) {
         if (!S.on) return;
         const ws = S.ws;
+        if (S.base && !ready.has(ws)) return;
         ensureWs(ws);
         const needs = new Set();
         UNITS.forEach(u => {
@@ -7924,6 +7995,8 @@ function restoreAllChecks() {
 
     function reconUnit(ws, unit, force, needsOut) {
         ensureWs(ws);
+        // До первого снимка пустое дерево означает «не загружено», а не пустую базу.
+        if (S.on && S.base && !ready.has(ws)) return;
         const needs = needsOut || new Set();
         const remoteRecs = (S.tree[ws] && S.tree[ws].records) || {};
         const REV = S.rev[ws], SIG = S.sig[ws];
@@ -7946,9 +8019,14 @@ function restoreAllChecks() {
                 const rec = rmap[key];
                 const lobj = lmap[key];
                 const baseRev = REV[path] || 0;
+                let ticket = col === 'timers' ? queued(lobj) : null;
                 if (rec) {
                     const rrev = Number(rec._rev) || 0;
                     if (rec._del) {
+                        if (ticket) {
+                            pushes.push({ col, key, obj: lobj, rev: Math.max(baseRev, rrev) + 1 });
+                            return;
+                        }
                         if (lobj !== undefined) {
                             if (rrev > baseRev) { delete lmap[key]; changed = true; REV[path] = rrev; SIG[path] = null; }
                             else pushes.push({ col, key, obj: lobj, rev: rrev + 1 });   // локально вернули запись
@@ -7964,6 +8042,60 @@ function restoreAllChecks() {
                     }
                     const rs = sigOf(col, robj), ls = sigOf(col, lobj);
                     if (rrev < baseRev && (col === 'timers' || col === 'shiftChecks')) return;
+                    // Уже подтверждённый старт нельзя отменить устаревшей пустой записью.
+                    const sid = lobj.session?.sessionId;
+                    const transferred = col === 'timers' && sid && !robj.session?.sessionId &&
+                        (robj.movedRental === sid || robj.history?.some(h =>
+                            h.html?.includes('Аренда передана') && h.timestamp >= parseInt(sid, 10)));
+                    if (!ticket && col === 'timers' && sid && rrev > baseRev && !robj.session?.sessionId &&
+                        baseOf(ws, path)?.session?.sessionId === sid && !transferred &&
+                        !robj.closedIds?.includes(sid) && !lobj.closedIds?.includes(sid) &&
+                        !robj.history?.some(h => h.sessionId === sid && /type-summary|type-reset-nocheck/.test(h.html))) {
+                        window.queueRental(lobj, 'active');
+                        ticket = queued(lobj);
+                    }
+                    if (ticket) {
+                        const remoteId = robj.session?.sessionId;
+                        const ended = robj.closedIds?.includes(ticket.sid) || (ticket.action === 'active' && transferred);
+                        const otherActive = remoteId && remoteId !== ticket.sid && !lobj.closedIds?.includes(remoteId);
+                        if (sameSig(col, ls, rs)) {
+                            REV[path] = rrev; SIG[path] = rs; setBase(ws, path, col, robj);
+                            acknowledge(key, ticket.token);
+                            return;
+                        }
+                        if (ticket.action === 'active' && !ended && otherActive) {
+                            // Две реальные аренды одного номера: не затираем ни одну.
+                            if (!collisions.has(key)) {
+                                collisions.add(key);
+                                toast('Таймер ' + key + ' запущен и на другом устройстве. Местная аренда сохранена. Проверьте обе аренды.', 12000);
+                            }
+                            return;
+                        }
+                        const keep = !ended && !otherActive;
+                        const merged = transferred && ticket.action === 'active' ? { ...robj } :
+                            merge3Timer(baseOf(ws, path), lobj, robj, keep).obj;
+                        if (keep || (ticket.action === 'closed' && !ended)) merged._outbox = ticket;
+                        else delete merged._outbox;
+                        const ms = sigOf(col, merged);
+                        REV[path] = rrev; SIG[path] = rs; setBase(ws, path, col, robj);
+                        if (!sameSig(col, ms, ls) || !merged._outbox || timers.find(t => t.id === lobj.id)?._outbox?.token !== ticket.token) {
+                            lmap[key] = merged; changed = true; adopted[col].push(key);
+                        }
+                        if (!sameSig(col, ms, rs)) pushes.push({ col, key, obj: merged, rev: rrev + 1 });
+                        else {
+                            delete merged._outbox;
+                            acknowledge(key, ticket.token);
+                        }
+                        return;
+                    }
+                    // Холодный запуск: пустая локальная копия не должна сбрасывать чужую аренду.
+                    if (col === 'timers' && !SIG[path] && !lobj.session?.sessionId &&
+                        robj.session?.sessionId && !lobj.closedIds?.includes(robj.session.sessionId) &&
+                        !hasExtraClosures(lobj, robj)) {
+                        lmap[key] = robj; changed = true; adopted[col].push(key);
+                        REV[path] = rrev; SIG[path] = rs; setBase(ws, path, col, robj);
+                        return;
+                    }
                     // Не откатываем завершение даже при повторном входе без SIG.
                     if (col === 'timers' && !sameSig(col, ls, rs) && (
                         robj.closedIds?.includes(lobj.session?.sessionId) ||
@@ -8020,7 +8152,12 @@ function restoreAllChecks() {
             S.applying = false;
             if (unit.refresh) needs.add(unit.refresh);
         }
-        if (pushes.length) doPush(ws, unit, pushes);
+        if (pushes.length) {
+            if (unit.id === 'timers') pushes.sort((a,b) => Number(!!queued(b.obj)) - Number(!!queued(a.obj)));
+            doPush(ws, unit, pushes);
+        } else if (unit.id === 'timers' && S.on && !S.pending.size) {
+            setStatus(S.status === 'sync' ? 'online' : S.status, S.errMsg);
+        }
         if (!needsOut) doRefresh(needs);
         persistRev(ws);
     }
@@ -8079,7 +8216,7 @@ function restoreAllChecks() {
                     const url = `${wsUrl(ws)}/records/${enc(j.p.col)}/${enc(j.p.key)}.json`;
                     let tag;
                     if ((j.p.col === 'timers' || j.p.col === 'shiftChecks') && window.__syncRulesState !== 'ok') {
-                        const g = await fetch(url, { cache: 'no-store', headers: { 'X-Firebase-ETag': 'true' } });
+                        const g = await request(url, { cache: 'no-store', headers: { 'X-Firebase-ETag': 'true' } });
                         if (!g.ok) throw Error('Read ' + g.status);
                         const cur = await g.json();
                         if (cur && Number(cur._rev) >= j.p.rev) {
@@ -8097,9 +8234,15 @@ function restoreAllChecks() {
                         } catch (e) {}
                         if (newer) { conflict = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig; setBase(ws, j.path, j.p.col, j.prevBase); S.pending.delete(j.pkey); continue; }
                     }
-                    const r = tag ? await fetch(url, { method: 'PUT', headers: { 'If-Match': tag },
+                    const r = tag ? await request(url, { method: 'PUT', headers: { 'If-Match': tag },
                         body: JSON.stringify(j.rec) }) : await http('PUT', url, j.rec);
                     if (r.ok) {
+                        if (j.p.col === 'timers') {
+                            const sent = queued(j.p.obj);
+                            if (sent) acknowledge(j.p.key, sent.token);
+                            if (timers.some(t => String(t.id) === j.p.key && queued(t))) S.recheck.add(j.pkey);
+                        }
+                        S.received[ws] = (S.received[ws] || 0) + 1;
                         REV[j.path] = j.p.rev;
                         SIG[j.path] = j.p.obj === null ? null : sigOf(j.p.col, j.p.obj);
                         setBase(ws, j.path, j.p.col, j.p.obj);
@@ -8124,9 +8267,7 @@ function restoreAllChecks() {
             setStatus('online');
             if (conflict) {   // кто-то успел раньше: забираем свежее состояние облака, свои несовпавшие изменения уступают
                 try {
-                    const r = await fetch(wsUrl(ws) + '.json');
-                    if (!r.ok) throw Error('HTTP ' + r.status);
-                    S.tree[ws] = (await r.json()) || {};
+                    if (!await refetchTree(ws)) throw Error('Не удалось сверить версии');
                 } catch (e) {
                     setStatus('offline');
                     clearTimeout(S.retryT);
@@ -8201,7 +8342,10 @@ function restoreAllChecks() {
     // ---------- Запуск ----------
     window.__fbHook = function (lk) {
         if (!S.on || S.applying) return;
-        if (WATCH().includes(lk)) scheduleFlush(40);
+        if (lk === TIMER_STATE_STORAGE_KEY && pendingRentals().length) {
+            setStatus('sync');
+            scheduleFlush(1);
+        } else if (WATCH().includes(lk)) scheduleFlush(40);
     };
     // изменение списка разделов
     if (typeof saveWorkspaces === 'function') {
@@ -8222,10 +8366,19 @@ function restoreAllChecks() {
         ensureWs(S.ws); ensureWs('_global');
         setStatus('sync');
         const go = () => { openStream(S.ws); openStream('_global'); };
+        // Не полагаемся только на приход первого события SSE.
+        resync();
         setTimeout(async () => { const rr = await checkRules(S.base, S.room); window.__syncRulesState = rr; if (rr === 'open') toast('⚠ ' + RULES_WARN, 20000); }, 7000);
         Promise.race([window.TimeSync.measure(cfg.url, cfg.room), new Promise(r => setTimeout(r, 3000))]).catch(() => {}).then(go);
         setInterval(() => { window.TimeSync.measure(cfg.url, cfg.room); }, 600000);
         window.addEventListener('online', () => { resync(); });
+        window.addEventListener('offline', () => setStatus('offline'));
+        window.addEventListener('pagehide', () => {
+            if (S.on && pendingRentals().length) saveTimerState(true);
+        });
+        setInterval(() => {
+            if (S.on && navigator.onLine !== false && (!ready.has(S.ws) || pendingRentals().length)) resync();
+        }, 12000);
         document.addEventListener('visibilitychange', () => { if (!document.hidden) { S.lastRaw = {}; reconAllActive(true); resync(); } });
         window.addEventListener('pageshow', () => { resync(); });
         // сторож: Firebase шлёт «пульс» примерно раз в 30 секунд; если его давно нет, поток считаем мёртвым и открываем заново
