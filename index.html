@@ -17,8 +17,9 @@
         stored = !staff && !!localStorage.getItem(SK);
     } catch (e) {}
     window.__CLIENT_STAFF = staff;
-    window.__CLIENT_MODE = hasHash || (stored && !/^#connect=/.test(location.hash));
+    window.__CLIENT_MODE = hasHash || (stored && !/^#(?:connect|join)=/.test(location.hash));
     if (window.__CLIENT_MODE) document.documentElement.classList.add('client-mode');
+    else document.documentElement.classList.add('dv-locked');
 })();
 </script>
     <style>html.client-mode body > *:not(#clientRoot):not(script):not(style){display:none !important}</style>
@@ -972,6 +973,17 @@
 </head>
 <body class="p-4 sm:p-8">
 
+    <style>
+    #dvGate { display:none }
+    html.dv-locked body > :not(#dvGate) { display:none !important }
+    html.dv-locked #dvGate { display:block; max-width:440px; margin:6vh auto; }
+    .dv-panel { box-sizing:border-box; padding:1rem; background:#fff; border:1px solid #99f6e4; border-radius:14px; color:#164e48; overflow-wrap:anywhere; }
+    .dv-panel .settings-input { width:100%; box-sizing:border-box; margin:.4rem 0 .75rem; }
+    .dv-row { padding:.85rem; border-radius:12px; border:1px solid #cbd5e1; margin:.6rem 0; background:#f8fafc; }
+    .dv-panel summary { cursor:pointer; padding:.75rem 0; font-weight:bold; }
+    #dvGateNote,#dvStatus { font-weight:600; margin:.65rem 0; }
+    </style>
+    <div id="dvGate"><div class="dv-panel">Открываем программу…</div></div>
     <div id="appWrapper" class="w-full max-w-6xl mx-auto bg-white p-6 sm:p-10 rounded-xl shadow-2xl">
 
         <!-- Переключатель разделов (программа в программе) -->
@@ -1158,20 +1170,6 @@
                 <button id="modal-password-submit" class="settings-action-btn save-btn">Подтвердить</button>
                 <button class="settings-action-btn" style="background-color: #6b7280; color: white; font-size: 0.9rem;" onclick="resetMasterPasswordFromModal()">Не помню пароль</button>
             </div>
-        </div>
-    </div>
-
-    <div id="staffInvite" class="modal-overlay" style="z-index:1600" onclick="if(event.target===this) closeStaffInvite()">
-        <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="staffTitle" style="box-sizing:border-box;overflow:auto;max-width:480px">
-            <div class="modal-header">
-                <div id="staffTitle" class="modal-title">Рабочее устройство</div>
-                <button class="modal-close" aria-label="Закрыть" onclick="closeStaffInvite()">&times;</button>
-            </div>
-            <p style="color:#334155;margin:0 0 .6rem">Отправьте эту ссылку только сотруднику. Она даёт доступ к общей базе, включая смены и чеки.</p>
-            <textarea class="settings-input" id="staffUrl" aria-label="Рабочая ссылка" readonly rows="4" style="box-sizing:border-box;resize:vertical;min-height:6rem" onclick="this.select()"></textarea>
-            <button class="settings-action-btn save-btn" onclick="syncCopyLink()">Скопировать рабочую ссылку</button>
-            <div id="staffCopyState" role="status" style="color:#065f46;margin:.5rem 0"></div>
-            <div style="font-size:.92rem;color:#475569">На новом устройстве откройте ссылку в браузере, подтвердите подключение и задайте имя, например «Касса 2». Дождитесь загрузки таймеров.</div>
         </div>
     </div>
 
@@ -1487,6 +1485,355 @@
             </div>
         </div>
     </div>
+<script id="dvAccess">
+(function(){
+'use strict';
+const by=id=>document.getElementById(id);
+const read=k=>{try{return JSON.parse(__ls.get.call(localStorage,k)||'null')}catch{return null}};
+const save=(k,v)=>__ls.set.call(localStorage,k,JSON.stringify(v));
+const KEY='dv_identity_v1', config=()=>read('app_sync_config_v1')||{};
+const safe=s=>String(s??'').replace(/[<>"'&]/g,c=>({'<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','&':'&amp;'}[c]));
+const roomOK=x=>/^[\w-]{1,60}$/.test(x||'');
+const baseOK=x=>/^https:\/\/[a-z\d-]+(?:\.[a-z\d-]+)*\.(firebaseio\.com|firebasedatabase\.app)$/i.test(x||'');
+const valid=x=>x&&baseOK(x.base)&&roomOK(x.room)&&/^AIza[\w-]{30,50}$/.test(x.key);
+let user=null, token='', expiry=0, renewing, blocked=false, verified=false;
+const originalFetch=window.fetch.bind(window);
+const enc=encodeURIComponent;
+const who=()=>user?.role;
+const err=e=>e.message||'Нет связи с Firebase.';
+const connection=()=>({base:String(config().url||'').replace(/\/+$/,''),room:config().room});
+function matches(x){const c=connection();return x&&x.base===c.base&&x.room===c.room}
+function makeRules(uid, room) {
+    if(!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)||!roomOK(room)) throw Error('Проверьте UID владельца и код комнаты.');
+    const owner="auth != null && auth.uid === '"+uid+"'";
+    const path="root.child('dvAccess/"+room+"')";
+    const member="auth != null && "+path+".child('members').child(auth.uid).exists()";
+    const staff='(('+owner+') || ('+member+'))';
+    const pub="root.child('dvPublic').child($room).val() === true && $room !== '"+room+"'";
+    const target="($room === '"+room+"' || ("+pub+"))";
+    const permit=staff+' && '+target+' && ';
+    const grant="auth != null && auth.uid === $uid && !data.exists() && newData.exists()";
+    const id="newData.child('ticket').val()";
+    const invite=path+".child('invites').child("+id+")";
+    const create=grant+" && newData.hasChildren(['ticket','name','proof','at']) && "+"newData.child('ticket').isString() && newData.child('ticket').val().matches(/^[a-f0-9]{36}$/) && "+
+        "newData.child('name').isString() && newData.child('name').val().length >= 2 && newData.child('name').val().length <= 40 && "+
+        "newData.child('at').val() === now && newData.child('proof').isString() && "+
+        invite+".child('until').val() > now && "+invite+".child('proof').val() === newData.child('proof').val() && "+
+        "!"+path+".child('used').child("+id+").exists() && newData.parent().parent().child('used').child("+id+").val() === auth.uid";
+    return {rules:{
+        '.read':false,'.write':false,
+        dvAccess:{[room]:{'.read':owner,'.write':owner,
+            members:{'$uid':{'.read':'auth != null && auth.uid === $uid','.write':create}},
+            used:{'$ticket':{'.write':"auth != null && !data.exists() && newData.val() === auth.uid && newData.parent().parent().child('members').child(auth.uid).child('ticket').val() === $ticket"}}
+        }},
+        dvPublic:{'.read':owner,'$room':{'.write':owner+" && $room !== '"+room+"' && (!newData.exists() || newData.val() === true)"}},
+        rooms:{'$room':{
+          '.read':"("+pub+") || ($room === '"+room+"' && "+staff+")",
+          '$ws':{
+            records:{'$col':{'$key':{
+              '.write':permit+"newData.exists() && (!data.exists() || newData.child('_rev').val() > data.child('_rev').val())",
+              '.validate':"newData.child('_rev').isNumber() && (newData.child('_del').val() === true || newData.child('j').isString())"
+            }}},
+            counters:{'$name':{'.write':permit+"newData.isNumber() && (!data.exists() || newData.val() >= data.val())"}}
+          }
+        }}
+    }};
+}
+async function authCall(x,mode,body){
+    if(!valid(x)) throw Error('Проверьте адрес Firebase, Web API Key и код комнаты.');
+    const refresh=mode==='refresh';
+    const endpoint=refresh?'https://securetoken.googleapis.com/v1/token':'https://identitytoolkit.googleapis.com/v1/accounts:'+mode;
+    const r=await originalFetch(endpoint+'?key='+enc(x.key),{method:'POST',
+        headers:{'Content-Type':refresh?'application/x-www-form-urlencoded':'application/json'},
+        body:refresh?new URLSearchParams({grant_type:'refresh_token',refresh_token:x.refresh}):JSON.stringify({...body,returnSecureToken:true})});
+    const v=await r.json();
+    if(!r.ok) throw Error(refresh?'Сеанс истёк. Войдите заново.':'Firebase не разрешил вход. Проверьте ключ, данные входа и включённые способы авторизации.');
+    const uid=v.localId||v.user_id;
+    if(!uid || (refresh&&uid!==x.uid)) throw Error('Неверная учётная запись.');
+    return {uid,refresh:v.refreshToken||v.refresh_token,token:v.idToken||v.id_token,expiry:Date.now()+Number(v.expiresIn||v.expires_in||3600)*1000};
+}
+function remember(identity,a){
+    user={...identity,refresh:a.refresh,uid:a.uid};
+    save(KEY,user);token=a.token;expiry=a.expiry;
+}
+async function fresh(){
+    if(!user||blocked) throw Error('Вход не выполнен.');
+    if(expiry>Date.now()+120000)return;
+    const x=user;
+    if(!renewing)renewing=authCall(x,'refresh').then(a=>{
+        if(user!==x||blocked)return;
+        remember(x,a);
+        window.dvReopen?.();
+    }).finally(()=>renewing=null);
+    await renewing;
+}
+function signed(url,t=token){
+    if(!t)return url;
+    return url+(url.includes('?')?'&':'?')+'auth='+enc(t);
+}
+function inScope(url){
+    return user && matches(user) && typeof url==='string' && url.startsWith(user.base+'/rooms/');
+}
+window.dvFetch=async function(url,opts){
+    if(!inScope(url))return originalFetch(url,opts);
+    await fresh();
+    if(blocked)throw Error('Доступ закрыт.');
+    return originalFetch(signed(url),opts);
+};
+window.dvStream=url=>new EventSource(inScope(url)?signed(url):url);
+async function db(x,path,method='GET',body,t=token){
+    const r=await originalFetch(signed(x.base+'/'+path+'.json',t),{method,cache:'no-store',
+        body:body===undefined?undefined:JSON.stringify(body)});
+    if(!r.ok)throw Object.assign(Error(r.status===401||r.status===403?'Доступ не подтверждён. Проверьте код, срок ссылки и правила Firebase.':'Ошибка Firebase '+r.status),{status:r.status});
+    return r.json();
+}
+async function access(path='',method='GET',body){
+    await fresh();
+    return db(user,'dvAccess/'+user.room+path,method,body);
+}
+async function proof(id,code){
+    const bytes=new TextEncoder();
+    const k=await crypto.subtle.importKey('raw',bytes.encode(code),'PBKDF2',false,['deriveBits']);
+    const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:bytes.encode(id),iterations:600000},k,256);
+    return btoa(String.fromCharCode(...new Uint8Array(bits)));
+}
+const rand=()=>Array.from(crypto.getRandomValues(new Uint8Array(18)),b=>b.toString(16).padStart(2,'0')).join('');
+const fmt=t=>new Date(t).toLocaleString('ru-RU');
+const button=(txt,fn,del=false)=>'<button type="button" class="settings-action-btn" style="color:white;background:'+(del?'#b91c1c':'#0f766e')+'" onclick="'+fn+'">'+txt+'</button>';
+const note=t=>{if(by('dvStatus'))by('dvStatus').textContent=t};
+const home=()=>location.origin+location.pathname;
+function inviteLink(id){
+    return home()+'#join='+btoa(JSON.stringify({base:user.base,room:user.room,key:user.key,id})).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+function gate(body){
+    document.documentElement.classList.add('dv-locked');
+    by('dvGate').innerHTML='<div class="dv-panel">'+body+'<p id="dvGateNote" role="status"></p></div>';
+}
+function lock(message){
+    blocked=true;token='';monitor?.close();
+    window.dvStop?.();
+    gate('<h2>Рабочий доступ закрыт</h2><p>'+safe(message)+'</p>'+button('Проверить ещё раз','location.reload()'));
+}
+function joinPage(){
+    let x;
+    try{x=JSON.parse(atob(location.hash.slice(6).replace(/-/g,'+').replace(/_/g,'/')))}catch{}
+    if(!valid(x)||!/^[a-f0-9]{36}$/.test(x.id))return lock('Приглашение повреждено. Попросите новую ссылку.');
+    if(who()==='owner'||(config().on&&!matches(x)))return lock('Этот браузер уже связан с другим подключением или принадлежит владельцу. Откройте приглашение на устройстве сотрудника.');
+    gate('<h2>Вход сотрудника</h2><p>Введите имя и код, полученный от руководителя.</p><form id="dvJoin"><label>Сотрудник и устройство<input class="settings-input" id="dvName" required minlength="2" maxlength="40" placeholder="Анна · Касса 2"></label><label>Проверочный код<input class="settings-input" id="dvCode" type="password" minlength="6" maxlength="64" required autocomplete="one-time-code"></label><button class="settings-action-btn save-btn">Подключиться</button></form>');
+    let a;
+    by('dvJoin').onsubmit=async e=>{
+        e.preventDefault();
+        const form=e.target,b=form.querySelector('button'),name=by('dvName').value.trim(),code=by('dvCode').value.trim();
+        if(b.disabled||name.length<2||code.length<6)return;
+        b.disabled=true;by('dvGateNote').textContent='Проверяем код…';
+        try{
+            a=a||await authCall(x,'signUp',{});
+            const data={ticket:x.id,name,proof:await proof(x.id,code),at:{'.sv':'timestamp'}};
+            const patch={['members/'+a.uid]:data,['used/'+x.id]:a.uid};
+            try{await db(x,'dvAccess/'+x.room,'PATCH',patch,a.token)}
+            catch(ex){
+                const current=await db(x,'dvAccess/'+x.room+'/members/'+a.uid,'GET',undefined,a.token);
+                if(current?.ticket!==x.id)throw ex;
+            }
+            remember({role:'member',key:x.key,base:x.base,room:x.room},a);
+            window.syncApplyConfig({url:x.base,room:x.room});
+            __ls.set.call(localStorage,'app_device_name_v1',name);
+            history.replaceState(null,'',home());location.reload();
+        }catch(ex){by('dvGateNote').textContent=err(ex);by('dvCode').value='';b.disabled=false}
+    };
+}
+async function checkMember(){
+    if(blocked||who()!=='member')return;
+    try{
+        const row=await access('/members/'+user.uid);
+        if(!row){lock('Доступ этого устройства отозван. Для повторного входа нужны новая ссылка и код.');return false}
+        return true;
+    }catch(e){if(e.status===401||e.status===403)lock('Обратитесь к руководителю за новой ссылкой и кодом.');throw e}
+}
+const listeners=[];
+let launched=false;
+window.dvReady=fn=>{if(launched)fn();else listeners.push(fn)};
+function startApp(){
+    document.documentElement.classList.remove('dv-locked');
+    by('dvGate').replaceChildren();launched=true;
+    for(const fn of listeners)try{fn()}catch(e){console.error(e)}
+}
+function ownerForm(){
+    return '<p>На основном устройстве войдите с учётной записью владельца из Firebase Authentication. В проекте должны быть включены Email/Password и Anonymous.</p>'+
+    '<label>Web API Key проекта<input class="settings-input" id="dvKey" autocomplete="off"></label><label>Email владельца<input class="settings-input" type="email" id="dvEmail"></label><label>Пароль Firebase<input class="settings-input" id="dvPass" type="password" autocomplete="current-password"></label>'+button('Войти как владелец','dvLogin()');
+}
+window.dvLogin=async()=>{
+    try{
+        const x={...connection(),key:by('dvKey').value.trim(),role:'owner'};
+        const password=by('dvPass').value;by('dvPass').value='';
+        const a=await authCall(x,'signInWithPassword',{email:by('dvEmail').value.trim(),password});
+        await verifyOwner(x,a.token);
+        remember(x,a);history.replaceState(null,'',home());location.reload();
+    }catch(e){note(err(e))}
+};
+async function verifyOwner(x,t){
+    try{await db(x,'dvAccess/'+x.room,'GET',undefined,t)}
+    catch(e){
+        if(![401,403].includes(e.status))throw e;
+        const r=await originalFetch(x.base+'/rooms/'+x.room+'/_global/records/workspaces/list.json?shallow=true',{cache:'no-store'});
+        if(!r.ok)throw e;
+    }
+}
+async function boot(){
+    if(window.__CLIENT_MODE)return startApp();
+    user=read(KEY);
+    if(location.hash.startsWith('#join='))return joinPage();
+    if(!user){
+        const {base,room}=connection();
+        if(config().on&&baseOK(base)&&roomOK(room)){
+            try{
+                const r=await originalFetch(base+'/rooms/'+room+'/_global/records/workspaces/list.json?shallow=true',{cache:'no-store',signal:AbortSignal.timeout(6000)});
+                if(r.status===401||r.status===403){
+                    gate('<h2>Защищённая база</h2><p>Сотруднику нужна новая ссылка от руководителя. Откройте её на этом устройстве.</p><details><summary>Вход владельца</summary>'+ownerForm()+'<p id="dvStatus"></p></details>');
+                    return;
+                }
+            }catch{}
+        }
+        return startApp();
+    }
+    if(!valid(user)||!matches(user))return lock('Изменилось подключение. Откройте программу в исходном браузере.');
+    gate('<h2>Проверка доступа…</h2>');
+    try{
+        await fresh();
+        if(who()==='member'&&!await checkMember())return;
+        if(who()==='owner')await verifyOwner(user,token);
+        if(who()==='owner')window.SYNC_RULES_TEXT=JSON.stringify(makeRules(user.uid,user.room),null,2);
+        startApp();
+        if(who()==='owner')dvPublishClient().catch(()=>{});
+        const check=()=>{if(!blocked&&!document.hidden) (who()==='member'?checkMember():fresh()).catch(()=>{})};
+        setInterval(check,30000);
+        window.addEventListener('online',check);
+        document.addEventListener('visibilitychange',check);
+        window.addEventListener('pageshow',check);
+        if(who()==='member')watch();
+    }catch(e){
+        if(!blocked)gate('<h2>Не удалось проверить доступ</h2><p>Проверьте интернет и повторите вход. Локальные данные сохранены.</p>'+button('Повторить','location.reload()')+(who()==='owner'?ownerForm()+'<div id="dvStatus"></div>':''));
+    }
+}
+let monitor=null;
+function watch(){
+    monitor?.close();
+    if(blocked||who()!=='member')return;
+    monitor=new EventSource(signed(user.base+'/dvAccess/'+user.room+'/members/'+user.uid+'.json'));
+    monitor.addEventListener('put',ev=>{const d=JSON.parse(ev.data);if(d.path==='/'&&d.data===null){monitor.close();lock('Устройство удалено. Попросите новую ссылку и проверочный код.')}});
+}
+window.dvWatch=watch;
+window.dvIsMember=()=>who()==='member';
+window.dvHasAccount=()=>!!user;
+window.dvPublishClient=async()=>{
+    if(who()!=='owner'||!matches(user))return;
+    const c=read('app_client_cfg_v1');
+    if(!c)return;
+    const next=c?.on&&roomOK(c.pubRoom)&&c.pubRoom!==user.room?c.pubRoom:'';
+    await fresh();
+    const existing=await db(user,'dvPublic')||{};
+    if(Object.keys(existing).length===(next?1:0)&&(!next||existing[next]))return;
+    const changes={};
+    for(const k of Object.keys(existing))if(k!==next)changes[k]=null;
+    if(next)changes[next]=true;
+    if(Object.keys(changes).length)await db(user,'dvPublic','PATCH',changes);
+};
+document.addEventListener('DOMContentLoaded',boot);
+window.addEventListener('hashchange',()=>{if(location.hash.startsWith('#join='))location.reload()});
+const panel=html=>'<div class="settings-group dv-panel">'+html+'<div role="status" id="dvStatus"></div></div>';
+const inputs='<label>Имя сотрудника<input id="dvPerson" class="settings-input" maxlength="40" placeholder="Например, Анна"></label>'+
+ '<label>Проверочный код<input id="dvPin" type="password" class="settings-input" minlength="6" maxlength="64" autocomplete="new-password" placeholder="Не меньше 6 символов"></label>'+
+ button('Создать ссылку для сотрудника','dvCreate()');
+function rulesPanel(){
+    return '<details><summary>Настройка защиты Firebase</summary><p>UID владельца: '+safe(user.uid)+'</p><p>Сохраните копию текущих правил. Эти правила предназначены для одной рабочей комнаты и её клиентского экрана в отдельной базе. Если в базе есть другие приложения, не заменяйте правила целиком.</p>'+
+        '<textarea class="settings-input" id="dvRules" rows="5" readonly>'+safe(JSON.stringify(makeRules(user.uid,user.room),null,2))+'</textarea>'+
+        button('Скопировать правила','dvCopy(&quot;dvRules&quot;)')+
+        '<p>В Firebase откройте Realtime Database → Rules, вставьте правила, нажмите Publish и вернитесь к проверке. Ранее подключённым сотрудникам понадобятся новые приглашения.</p></details>';
+}
+window.staffSettingsHtml=()=>{
+    if(!window.syncGetConfig())return panel('Сначала подключите основное устройство в разделе «Синхронизация устройств».');
+    if(who()==='member')return panel('Рабочее устройство. Приглашениями управляет владелец.');
+    if(!user)return panel('<b>Подключение сотрудников</b><p>Для защиты ссылок включите Firebase Authentication. До публикации правил старые подключения сохраняют прежний доступ.</p>'+ownerForm());
+    return panel('<b>Владелец · '+safe(window.getDeviceName?.()||'Это устройство')+'</b>'+
+        '<p>Каждое приглашение действует 24 часа и подходит для одного устройства. Передайте код отдельно от ссылки.</p>'+
+        '<div id="dvControls" hidden>'+inputs+'<div id="dvInvites"></div><h3>Зарегистрированные устройства</h3><div id="dvMembers"></div></div>'+
+        button('Обновить список и проверить доступ','dvList()')+rulesPanel());
+};
+window.dvOpen=()=>{
+    if(who()==='member')return alert('Только владелец может управлять сотрудниками.');
+    if(!by('settingsModal').classList.contains('modal-visible'))openSettings();
+    if(by('set-cat-access-body').style.display==='none')toggleSettingsCategory('access');
+    else dvList();
+    by('settingsContainer').scrollTop=0;
+};
+window.dvCopy=async id=>{
+    const box=by(id);
+    if(!box)return;
+    try{await navigator.clipboard.writeText(box.value);note(id==='dvRules'?'Правила скопированы.':'Ссылка скопирована. Отправьте её сотруднику, а код сообщите отдельно.')}
+    catch{box.focus();box.select();note('Выберите «Копировать» в меню браузера.')}
+};
+let latest=0;
+window.dvList=async()=>{
+    if(who()!=='owner'||!by('dvControls'))return;
+    const seq=++latest;
+    note('Запрашиваем список у Firebase…');
+    try{
+        const data=(await access())||{};
+        const test=await originalFetch(user.base+'/rooms/'+user.room+'/_global/records/workspaces/list.json?shallow=true',{cache:'no-store'});
+        if(![401,403].includes(test.status))throw Error('Рабочая комната доступна без авторизации.');
+        if(seq!==latest)return;
+        verified=true;
+        by('dvControls').hidden=false;
+        const invites=Object.entries(data.invites||{}).filter(([id])=>!data.used?.[id]&&/^[a-f0-9]{36}$/.test(id)).sort((a,b)=>b[1].until-a[1].until);
+        by('dvInvites').innerHTML=invites.length?'<h3>Ссылки для сотрудников</h3>'+invites.map(([id,v])=>{
+            const active=v.until>Date.now();
+            return '<div class="dv-row"><b>'+safe(v.person)+'</b><br>'+(active?'До '+fmt(v.until):'Срок истёк')+
+                (active?'<textarea aria-label="Ссылка для сотрудника" class="settings-input" rows="3" readonly id="dv-'+id+'" onclick="this.select()">'+safe(inviteLink(id))+'</textarea>'+button('Скопировать ссылку','dvCopy(&quot;dv-'+id+'&quot;)'):'')+
+                button('Отменить приглашение','dvCancel(&quot;'+id+'&quot;)',true)+'</div>';
+        }).join(''):'';
+        const members=Object.entries(data.members||{}).filter(([id])=>/^[\w-]{1,128}$/.test(id));
+        by('dvMembers').innerHTML=members.length?members.map(([id,v])=>'<div class="dv-row"><b>'+safe(data.invites?.[v.ticket]?.person||'Сотрудник')+'</b><br>Устройство: '+safe(v.name)+'<br>Вход: '+fmt(v.at)+' · ID '+safe(id.slice(-7))+
+            button('Удалить устройство','dvRemove(&quot;'+id+'&quot;)',true)+'</div>').join(''):'Зарегистрированных устройств пока нет.';
+        note('Доступ подтверждён. Устройств сотрудников: '+members.length);
+        await dvPublishClient();
+    }catch(e){
+        if(seq!==latest)return;
+        verified=false;if(by('dvControls'))by('dvControls').hidden=true;
+        note('Приглашения недоступны. '+err(e)+' Проверьте раздел «Настройка защиты Firebase».');
+    }
+};
+window.dvCreate=async()=>{
+    if(!verified||who()!=='owner')return;
+    const person=by('dvPerson').value.trim(),code=by('dvPin').value.trim();
+    if(person.length<2||code.length<6||code.length>64)return note('Укажите имя и проверочный код от 6 до 64 символов.');
+    if(code===getAdminPassword())return note('Придумайте отдельный код для сотрудника.');
+    by('dvPin').value='';
+    const id=rand();
+    try{
+        await access('/invites/'+id,'PUT',{person,proof:await proof(id,code),until:Date.now()+86400000});
+        by('dvPerson').value='';await dvList();
+    }catch(e){note(err(e))}
+};
+window.dvCancel=id=>requestPassword(async()=>{
+    try{
+        await access('/invites/'+id,'DELETE');
+        const uid=await access('/used/'+id);
+        if(uid&&/^[\w-]{1,128}$/.test(uid))await access('/members/'+uid,'DELETE');
+        await dvList();
+    }catch(e){note(err(e))}
+},'Отменить ссылку и закрыть доступ по ней?');
+window.dvRemove=uid=>requestPassword(async()=>{
+    try{
+        const row=await access('/members/'+uid);
+        if(!row)return dvList();
+        if(!/^[a-f0-9]{36}$/.test(row.ticket))throw Error('Неверное приглашение');
+        if(!confirm('Удалить устройство «'+row.name+'»? Для нового входа понадобятся новая ссылка и код.'))return;
+        await access('','PATCH',{['members/'+uid]:null,['invites/'+row.ticket]:null});
+        await dvList();
+    }catch(e){note(err(e))}
+},'Подтвердите удаление рабочего устройства');
+})();
+</script>
         <script>
         // =====================================================================
         //  РАЗДЕЛЫ (программа в программе): у каждого раздела свои ключи в localStorage
@@ -1609,7 +1956,7 @@
                 data.adminPassword = __ls.get.call(localStorage, STORAGE_KEY_PASSWORD);
             }
             const incSync = document.getElementById('transfer-include-sync');
-            if (incSync && incSync.checked && window.syncGetConfig) { const sc = window.syncGetConfig(); if (sc) data.sync = sc; }
+            if (!window.dvHasAccount() && incSync && incSync.checked && window.syncGetConfig) { const sc = window.syncGetConfig(); if (sc) data.sync = sc; }
             const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -1660,6 +2007,7 @@
                     alert('Настройки загружены. Программа перезагрузится.');
                     window.location.reload();
                 };
+                if (syncIn && window.dvHasAccount()) return alert('Импортируйте файл без подключения к базе.');
                 const current = window.syncGetConfig?.();
                 if (syncIn && current && (current.url !== syncIn.url || current.room !== syncIn.room)) {
                     requestPassword(applyImport, 'Импорт изменит рабочее подключение и может изменить ссылку клиента.');
@@ -3187,13 +3535,14 @@
         });
 
         function openSettings() {
+            if (window.dvIsMember?.()) return alert('Настройки доступны владельцу.');
             renderSettingsForm();
             document.getElementById('settingsContainer').scrollTop = 0;
             document.getElementById('settingsModal').classList.add('modal-visible');
         }
 
         function closeSettingsModal() {
-            document.getElementById('staffSettingsCard')?.remove();
+            document.getElementById('set-cat-access-body')?.replaceChildren();
             document.getElementById('settingsModal').classList.remove('modal-visible');
         }
         
@@ -3613,6 +3962,7 @@
             body.style.display = open ? 'block' : 'none';
             if (icon) icon.textContent = open ? '▲' : '▼';
             settingsCatOpen[key] = open;
+            if (key === 'access' && open) dvList();
         }
 
         function renderSettingsForm() {
@@ -4289,7 +4639,7 @@
 
             // ---- Сборка по категориям ----
             const html =
-                staffSettingsHtml() +
+                settingsCategoryHtml('access', '👥 Сотрудники', 'приглашения, проверочные коды и доступ устройств', staffSettingsHtml()) +
                 settingsCategoryHtml('sync', '☁ Синхронизация устройств', 'ссылка на базу Firebase, код комнаты и правила: все устройства работают как одно целое', syncSettingsHtml()) +
                 settingsCategoryHtml('devlog', '📜 История устройств', 'кто и когда заходил, действия, время в сети, фильтры', devlogSettingsHtml()) +
                 settingsCategoryHtml('client', '📱 Экран клиента', 'ссылка и QR для клиентов, кнопки разделов, кнопки-ссылки, фон, названия устройств', clientSettingsHtml()) +
@@ -4299,13 +4649,14 @@
                 settingsCategoryHtml('screen', '🖥 Главный экран', 'что показывать на экране: часы и дата, ползунок масштаба, кнопки паузы и сводки', blkScreen) +
                 settingsCategoryHtml('timers', '⏱ Таймеры и группы', 'количество таймеров, группы: тарифы, кнопки продления, услуги, чек сброса', blkTimersCount + groupsHtml) +
                 settingsCategoryHtml('moto', '🕒 Моточасы', 'блоки часов работы и какие таймеры в них входят', blkMotohours) +
-                settingsCategoryHtml('staff', '👥 Сотрудники и смены', 'список сотрудников, отчёты по сменам, корзина смен, экспорт', blkEmployees + blkShifts) +
+                settingsCategoryHtml('staff', '🕐 Смены и список работников', 'список сотрудников, отчёты по сменам, корзина смен, экспорт', blkEmployees + blkShifts) +
                 settingsCategoryHtml('checks', '🧾 Чеки и отчёты', 'правила формирования чека, отчёты за период, восстановление удалённых чеков', blkMinReport + blkReports + blkRestore) +
                 settingsCategoryHtml('security', '🔒 Безопасность', 'смена пароля', blkSecurity, true);
 
             container.innerHTML = html;
             renderMotohoursGroupsSettings();
             renderEmployeesSettings();
+            if (settingsCatOpen.access) dvList();
             updateTimersHint();
             
             // Set initial collapse state for top level groups (Expanded by default)
@@ -7248,7 +7599,7 @@ function restoreAllChecks() {
 }
 
         // --- INIT ---
-        document.addEventListener('DOMContentLoaded', () => {
+        window.dvReady(() => {
             if (window.__CLIENT_MODE) return;
             loadSettings();
             normalizeMotohoursSettings();
@@ -7420,7 +7771,7 @@ function restoreAllChecks() {
     async function measureOnce(base, room, id) {
         const url = `${base}/rooms/${encodeURIComponent(room)}/_time/records/probe/${id}.json`;
         const t0 = Date.now();
-        const r = await fetch(url, { method: 'PUT', body: JSON.stringify({ j: '"t"', _rev: { '.sv': 'timestamp' } }) });
+        const r = await window.dvFetch(url, { method: 'PUT', body: JSON.stringify({ j: '"t"', _rev: { '.sv': 'timestamp' } }) });
         const t1 = Date.now();
         if (!r.ok) return null;
         const d = await r.json();
@@ -7469,34 +7820,6 @@ function restoreAllChecks() {
     const TOL = { timers: 2500, stats: 30000 };
 
     // ---------- Правила Firebase (показываются в настройках, копируются кнопкой) ----------
-    const RULES_JSON = {
-        rules: {
-            '.read': false,
-            '.write': false,
-            rooms: {
-                '$room': {
-                    '.read': true,
-                    '$ws': {
-                        records: {
-                            '$col': {
-                                '$key': {
-                                    '.write': "newData.exists() && (!data.exists() || newData.child('_rev').val() > data.child('_rev').val())",
-                                    '.validate': "newData.hasChild('_rev') && newData.child('_rev').isNumber() && (newData.child('_del').val() == true || newData.child('j').isString())"
-                                }
-                            }
-                        },
-                        counters: {
-                            '$name': {
-                                '.write': "newData.exists() && newData.isNumber() && (!data.exists() || newData.val() >= data.val())"
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    };
-    window.SYNC_RULES_TEXT = JSON.stringify(RULES_JSON, null, 2);
-
     // ---------- Конфиг (хранится отдельно, общий для всех разделов) ----------
     function rnd() { return 'd' + Math.random().toString(36).slice(2, 8); }
     function loadCfg() {
@@ -7838,7 +8161,7 @@ function restoreAllChecks() {
     function request(url, options = {}) {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 15000);
-        return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timeout));
+        return window.dvFetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timeout));
     }
 
     // ---------- Индикатор ----------
@@ -7938,7 +8261,7 @@ function restoreAllChecks() {
     function openStream(ws) {
         ensureWs(ws);
         if (S.es[ws]) { try { S.es[ws].close(); } catch (e) {} }
-        const es = new EventSource(wsUrl(ws) + '.json');
+        const es = window.dvStream(wsUrl(ws) + '.json');
         S.es[ws] = es;
         S.beat[ws] = Date.now();
         es.addEventListener('open', () => { S.beat[ws] = Date.now(); setStatus('online'); });
@@ -8257,7 +8580,7 @@ function restoreAllChecks() {
                     } else if (window.__syncRulesState === 'open') {   // сервер не защищает от перезаписи: сверяем версию записи сами перед отправкой
                         let newer = false;
                         try {
-                            const g = await fetch(`${wsUrl(ws)}/records/${enc(j.p.col)}/${enc(j.p.key)}.json`);
+                            const g = await window.dvFetch(`${wsUrl(ws)}/records/${enc(j.p.col)}/${enc(j.p.key)}.json`);
                             if (g.ok) { const cur = await g.json(); newer = !!cur && Number(cur._rev) >= j.p.rev; }
                         } catch (e) {}
                         if (newer) { conflict = true; REV[j.path] = j.prevRev; SIG[j.path] = j.prevSig; setBase(ws, j.path, j.p.col, j.prevBase); S.pending.delete(j.pkey); continue; }
@@ -8340,99 +8663,17 @@ function restoreAllChecks() {
     window.syncCfgOn = function () { const c = loadCfg(); return !!(c.on && c.url && c.room); };
     window.syncGetConfig = function () { const c = loadCfg(); return (c.on && validCfg(c)) ? { url: c.url, room: c.room } : null; };
     window.syncApplyConfig = function (c) { if (validCfg(c)) applyCfg(c); };
-    window.syncBuildLink = function () {
-        const c = window.syncGetConfig(); if (!c) return null;
-        const b64 = btoa(unescape(encodeURIComponent(JSON.stringify({ u: c.url, r: c.room })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-        return location.origin + location.pathname + '#connect=' + b64;
-    };
-    window.closeStaffInvite = function () {
-        document.getElementById('staffInvite').classList.remove('modal-visible');
-        document.getElementById('staffUrl').value = '';
-        document.getElementById('staffCopyState').textContent = '';
-    };
-    window.showStaffInvite = function () {
-        const link = window.syncBuildLink();
-        if (!link || !/^https?:/.test(location.protocol)) {
-            alert('Откройте эту страницу в том браузере рабочего устройства, где уже включена синхронизация Firebase.');
-            return;
-        }
-        document.getElementById('staffUrl').value = link;
-        document.getElementById('staffInvite').classList.add('modal-visible');
-    };
     function inviteShortcut() {
         if (window.__CLIENT_MODE || location.hash !== '#staff-link') return;
         history.replaceState(null, '', location.pathname + location.search);
-        if (!window.syncGetConfig()) return window.showStaffInvite();
-        requestPassword(window.showStaffInvite, 'Показать ссылку для подключения рабочего устройства');
+        requestPassword(window.dvOpen, 'Управление доступом сотрудников');
     }
     window.addEventListener('hashchange', inviteShortcut);
-    document.addEventListener('DOMContentLoaded', inviteShortcut);
-    window.addEventListener('pagehide', window.closeStaffInvite);
-    window.staffSettingsHtml = function () {
-        const link = window.syncBuildLink();
-        const onlineSite = /^https?:$/.test(location.protocol);
-        const content = link && onlineSite ? `
-            <textarea id="staffSettingsUrl" class="settings-input" aria-label="Ссылка для сотрудника" readonly rows="3"
-                style="width:100%;box-sizing:border-box;resize:vertical;min-height:5rem;overflow-wrap:anywhere;font-size:.88rem;margin:.5rem 0 0"
-                onclick="this.select()">${esc(link)}</textarea>
-            <button type="button" class="settings-action-btn" style="background:#0f766e;color:white;margin:.4rem 0"
-                onclick="syncCopyLink(true)">Скопировать ссылку для сотрудника</button>
-            <div id="staffSettingsState" role="status" style="font-size:.9rem;font-weight:600;color:#065f46"></div>
-            <div style="font-size:.86rem;color:#334155">Ссылка даёт доступ к таймерам, сменам и чекам. Отправляйте её только сотрудникам.</div>`
-            : `<div style="font-size:.9rem;margin-top:.4rem;color:#334155">${onlineSite
-                ? 'Ссылка появится после подключения базы в разделе «Синхронизация устройств». Если база уже подключена, откройте настройки в том же браузере.'
-                : 'Откройте программу на GitHub Pages в браузере с настроенной синхронизацией.'}</div>`;
-        return `<div id="staffSettingsCard" class="settings-group" style="background:#f0fdfa;border:1px solid #99f6e4;border-radius:.85rem;padding:.9rem;margin-bottom:.75rem">
-            <div style="font-weight:800;font-size:1.08rem;color:#115e59">🔗 Ссылка для сотрудника</div>${content}
-        </div>`;
-    };
-    window.syncCopyLink = function (inline = false) {
-        if (!window.syncGetConfig()) { alert('Сначала включите и сохраните подключение к базе.'); return; }
-        if (location.protocol !== 'http:' && location.protocol !== 'https:') { alert('Ссылка работает только когда программа открыта по адресу из интернета (GitHub Pages, Netlify и т.п.). Сейчас она открыта как файл на устройстве: откройте сайт (например, на GitHub Pages) и создайте ссылку там, либо используйте файл настроек (Перенос настроек).'); return; }
-        const link = window.syncBuildLink();
-        const box = document.getElementById(inline ? 'staffSettingsUrl' : 'staffUrl');
-        const status = document.getElementById(inline ? 'staffSettingsState' : 'staffCopyState');
-        if (!box || box.value !== link) {
-            if (inline) {
-                if (box) box.value = link;
-                if (status) status.textContent = 'Подключение изменилось. Проверьте ссылку и нажмите ещё раз.';
-            } else {
-                window.closeStaffInvite();
-                alert('Подключение изменилось. Откройте рабочую ссылку заново.');
-            }
-            return;
-        }
-        const done = () => { if (box.value === link) status.textContent = 'Скопировано. Отправьте ссылку сотруднику.'; };
-        const manual = () => {
-            if (box.value !== link) return;
-            box.focus();
-            box.select();
-            status.textContent = 'Ссылка выделена. Выберите «Копировать» в меню браузера.';
-        };
-        try {
-            if (navigator.clipboard?.writeText) navigator.clipboard.writeText(link).then(done, manual);
-            else manual();
-        } catch (e) { manual(); }
-    };
+    window.dvReady(inviteShortcut);
     function handleConnectHash() {
-        const m = /^#connect=(.+)$/.exec(location.hash || '');
-        if (!m) return false;
-        let o = null;
-        try { o = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) {}
+        if (!/^#connect=/.test(location.hash)) return false;
         history.replaceState(null, '', location.pathname + location.search);
-        if (o && validCfg({ url: o.u, room: o.r }) && confirm('Подключить это устройство к облачной базе (комната «' + o.r + '»)?\nПрограмма перезагрузится и загрузит все данные.')) {
-            const connect = () => {
-                applyCfg({ url: o.u, room: o.r });
-                location.reload();
-            };
-            const current = window.syncGetConfig();
-            if (current && (normUrl(current.url) !== normUrl(o.u) || current.room !== o.r)) {
-                requestPassword(connect, 'Заменить текущее рабочее подключение на этом устройстве?');
-                return false;
-            }
-            connect();
-            return true;
-        }
+        alert('Ссылка старого типа отключена. Запросите у владельца личное приглашение и код.');
         return false;
     }
 
@@ -8451,6 +8692,14 @@ function restoreAllChecks() {
     }
 
     window.__syncApplying = () => S.applying;
+    window.dvStop = () => {
+        S.on = false;
+        Object.values(S.es).forEach(es => es.close());
+    };
+    window.dvReopen = () => {
+        if (!S.on) return;
+        openStream(S.ws); openStream('_global'); window.dvWatch(); resync();
+    };
     function start() {
         if (window.__CLIENT_MODE) return;
         if (handleConnectHash()) return;
@@ -8493,8 +8742,8 @@ function restoreAllChecks() {
         return `
         <div class="settings-group" style="border-color:#93c5fd;background-color:#eff6ff;">
             <div style="font-size:.9rem;color:#1e3a8a;margin-bottom:.8rem;font-weight:600;">Все устройства с одинаковыми «Базой» и «Кодом комнаты» работают как единое целое: таймеры, смены, чеки, безлимит и настройки обновляются на всех сразу, данные друг друга не затираются. Подключайте сначала основное устройство (с данными), потом остальные.</div>
-            <button class="settings-action-btn" style="background:#0f766e;color:white" onclick="showStaffInvite()">🔗 Подключить рабочее устройство</button>
-            <div style="font-size:.86rem;color:#475569;margin:.4rem 0 .8rem">Здесь можно посмотреть и скопировать ссылку для сотрудника. Для клиентов используйте QR в разделе «Экран клиента».</div>
+            <button class="settings-action-btn" style="background:#0f766e;color:white" onclick="dvOpen()">👥 Сотрудники и доступ</button>
+            <div style="font-size:.86rem;color:#475569;margin:.4rem 0 .8rem">Приглашения находятся в разделе «Сотрудники». Для клиентов используйте QR в разделе «Экран клиента».</div>
             <div class="switch-row">
                 <span class="full-label">Включить синхронизацию:</span>
                 <label class="switch"><input type="checkbox" id="sync-on" ${c.on ? 'checked' : ''}><span class="slider"></span></label>
@@ -8509,10 +8758,7 @@ function restoreAllChecks() {
             <button class="settings-action-btn" style="background-color:#059669;color:white;" onclick="syncTest()">🔌 Проверить связь с базой</button>
 
             <div id="sync-test-result" style="font-size:.85rem;margin:.4rem 0;font-weight:600;"></div>
-            <div style="font-size:.85rem;color:#1e3a8a;margin:.6rem 0 .3rem;font-weight:700;">Правила для Firebase (вставить в Realtime Database → Правила → Опубликовать):</div>
-            <textarea id="sync-rules" class="settings-input" style="height:170px;font-family:monospace;font-size:.72rem;" readonly>${esc(window.SYNC_RULES_TEXT)}</textarea>
-            <button class="settings-action-btn" style="background-color:#7c3aed;color:white;" onclick="syncCopyRules()">📋 Скопировать правила</button>
-            <div style="font-size:.8rem;color:#6b7280;">Правила разрешают всем читать и писать без входа, но запрещают стирать и перезаписывать данные «старой» версией. Код комнаты — единственная защита: никому его не показывайте.</div>
+            <p>Управление правилами базы и доступом находится в разделе «Сотрудники».</p>
         </div>`;
     };
     function normUrl(u) {
@@ -8527,6 +8773,7 @@ function restoreAllChecks() {
         if (on && (!url || !room)) { alert('Укажите ссылку на базу и код комнаты (латиница, цифры, - и _).'); return; }
         const c = loadCfg();
         const changed = c.on && (!on || normUrl(c.url) !== url || c.room !== room);
+        if (changed && window.dvHasAccount()) return alert('Активна защита сотрудников. Изменение рабочей базы отключено.');
         const save = () => {
             c.on = on; c.url = url; c.room = room; c.name = document.getElementById('sync-name').value.trim();
             if (c.name.length >= 2 && window.setDeviceName) window.setDeviceName(c.name);
@@ -8544,16 +8791,16 @@ function restoreAllChecks() {
         try {
             const p = `${url}/rooms/${enc(room)}/_ping/records/rule/${(cfg && cfg.dev) || 'x'}.json`;
             let cur = 0;
-            try { const g = await fetch(p); if (g.ok) { const d = await g.json(); cur = (d && Number(d._rev)) || 0; } } catch (e) {}
+            try { const g = await window.dvFetch(p); if (g.ok) { const d = await g.json(); cur = (d && Number(d._rev)) || 0; } } catch (e) {}
             const base = Math.max(cur, Date.now()) + 10;
-            const w1 = await fetch(p, { method: 'PUT', body: JSON.stringify({ j: '"a"', _rev: base, _by: 'rule' }) });
+            const w1 = await window.dvFetch(p, { method: 'PUT', body: JSON.stringify({ j: '"a"', _rev: base, _by: 'rule' }) });
             if (!w1.ok) return (w1.status === 401 || w1.status === 403) ? 'noaccess' : 'error';
-            const w2 = await fetch(p, { method: 'PUT', body: JSON.stringify({ j: '"b"', _rev: base - 1, _by: 'rule' }) });
+            const w2 = await window.dvFetch(p, { method: 'PUT', body: JSON.stringify({ j: '"b"', _rev: base - 1, _by: 'rule' }) });
             return w2.ok ? 'open' : 'ok';
         } catch (e) { return 'error'; }
     }
     window.syncCheckRules = checkRules;
-    const RULES_WARN = 'Правила Firebase не защищают от перезаписи: устройство со старыми данными может затереть новые. Откройте Настройки → Синхронизация, скопируйте правила и опубликуйте их в Firebase.';
+    const RULES_WARN = 'Правила Firebase не защищают от перезаписи: устройство со старыми данными может затереть новые. Откройте Настройки → Сотрудники и настройте защиту Firebase.';
     window.syncTest = async function () {
         const out = document.getElementById('sync-test-result');
         const url = normUrl(document.getElementById('sync-url').value);
@@ -8563,9 +8810,9 @@ function restoreAllChecks() {
         try {
             const p = `${url}/rooms/${enc(room)}/_ping/records/test/ping.json`;
             const rev = Date.now();
-            const w = await fetch(p, { method: 'PUT', body: JSON.stringify({ j: '"ok"', _rev: rev, _by: 'test' }) });
-            if (!w.ok) { out.style.color = '#b91c1c'; out.textContent = (w.status === 401 || w.status === 403) ? 'Нет доступа: вставьте правила (кнопка ниже) и нажмите «Опубликовать» в Firebase.' : 'Ошибка записи: HTTP ' + w.status; return; }
-            const r = await fetch(p); const d = await r.json();
+            const w = await window.dvFetch(p, { method: 'PUT', body: JSON.stringify({ j: '"ok"', _rev: rev, _by: 'test' }) });
+            if (!w.ok) { out.style.color = '#b91c1c'; out.textContent = (w.status === 401 || w.status === 403) ? 'Нет доступа: проверьте правила Firebase в разделе «Сотрудники».' : 'Ошибка записи: HTTP ' + w.status; return; }
+            const r = await window.dvFetch(p); const d = await r.json();
             out.style.color = '#15803d';
             out.textContent = (d && d._rev === rev) ? '✅ Связь есть, чтение и запись работают.' : '⚠ Запись прошла, но прочитать её не удалось.';
             const rr = await checkRules(url, room);
@@ -8573,15 +8820,8 @@ function restoreAllChecks() {
             else if (rr === 'ok') out.textContent += ' ✅ Защита от перезаписи старыми данными включена.';
         } catch (e) { out.style.color = '#b91c1c'; out.textContent = 'Нет связи: проверьте ссылку и интернет.'; }
     };
-    window.syncCopyRules = function () {
-        const ta = document.getElementById('sync-rules');
-        const done = () => alert('Правила скопированы. Вставьте их в Firebase: Realtime Database → Правила → Опубликовать.');
-        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(window.SYNC_RULES_TEXT).then(done).catch(() => { ta.select(); document.execCommand('copy'); done(); });
-        else { ta.select(); document.execCommand('copy'); done(); }
-    };
     window.__syncDebug = S;
-
-    document.addEventListener('DOMContentLoaded', () => { try { start(); } catch (e) { console.error('sync start', e); setStatus('error', 'запуск'); } });
+    window.dvReady(() => { try { start(); } catch (e) { console.error('sync start', e); setStatus('error', 'запуск'); } });
 })();
 
     </script>
@@ -8675,11 +8915,11 @@ function restoreAllChecks() {
                 const rev = (e._r || 0) + 1, sentV = e._v || 0;
                 let r;
                 try {
-                    r = await fetch(recUrl(id, e.key) + '?print=silent', { method: 'PUT', keepalive: !!keepalive, body: JSON.stringify({ j: JSON.stringify(strip(e)), _rev: rev, _by: id.dev }) });
+                    r = await window.dvFetch(recUrl(id, e.key) + '?print=silent', { method: 'PUT', keepalive: !!keepalive, body: JSON.stringify({ j: JSON.stringify(strip(e)), _rev: rev, _by: id.dev }) });
                 } catch (err) { break; }                         // нет сети: повторим позже
                 if (r.ok) { e._r = rev; if ((e._v || 0) === sentV) e._n = 0; }
                 else if (r.status === 401 || r.status === 403) {   // версия в облаке выше: подтянем и повторим в следующий раз
-                    try { const g = await (await fetch(recUrl(id, e.key))).json(); if (g && g._rev) e._r = g._rev; else e._r = rev; } catch (err) {}
+                    try { const g = await (await window.dvFetch(recUrl(id, e.key))).json(); if (g && g._rev) e._r = g._rev; else e._r = rev; } catch (err) {}
                     setTimeout(() => schedulePush(), 4000);
                     break;
                 } else break;
@@ -8874,7 +9114,7 @@ function restoreAllChecks() {
     async function fetchRemote(from, to) {
         const id = ident();
         const url = `${id.url}/rooms/${enc(id.room)}/_log/records/activity.json?orderBy=${enc('"$key"')}&startAt=${enc('"' + pad(from) + '"')}&endAt=${enc('"' + pad(to) + '~"')}`;
-        const r = await fetch(url);
+        const r = await window.dvFetch(url);
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const data = (await r.json()) || {};
         const out = [];
@@ -8959,7 +9199,7 @@ function restoreAllChecks() {
         window.addEventListener('online', () => schedulePush(true));
     }
     window.__devlog = { get log() { return LOG; }, get cur() { return cur; } };
-    document.addEventListener('DOMContentLoaded', () => { try { init(); } catch (e) { console.error('devlog init', e); } });
+    window.dvReady(() => { try { init(); } catch (e) { console.error('devlog init', e); } });
 })();
 
     </script>
@@ -9288,7 +9528,9 @@ function restoreAllChecks() {
                 next.on ? 'Публикация включена.' : 'Публикация выключена.';
             siteMsg(msg, false);
             if ($('cvs-status')) $('cvs-status').textContent = msg;
-            if (next.on) mirrorActive(true).then(() => mirrorOthers(true));
+            window.dvPublishClient().then(() => {
+                if (next.on) mirrorActive(true).then(() => mirrorOthers(true));
+            }).catch(() => alert('Не удалось обновить публикацию на сервере. Проверьте доступ Firebase.'));
         }, reason);
     }
     window.cvsEditRoom = function (generate = false) {
@@ -9497,7 +9739,7 @@ function restoreAllChecks() {
 
     async function putRec(a, ws, col, key, obj) {
         const url = `${a.id.url}/rooms/${enc(a.c.pubRoom)}/${enc(ws)}/records/${col}/${enc(key)}.json?print=silent`;
-        const r = await fetch(url, { method: 'PUT', body: JSON.stringify({ j: JSON.stringify(obj), _rev: nextRev(), _by: 'm' }) });
+        const r = await window.dvFetch(url, { method: 'PUT', body: JSON.stringify({ j: JSON.stringify(obj), _rev: nextRev(), _by: 'm' }) });
         return r.ok;
     }
     async function runJobs(jobs, a) {
@@ -9538,7 +9780,7 @@ function restoreAllChecks() {
             if (w.id === workspaces.active) continue;
             const base = `${a.id.url}/rooms/${enc(a.id.room)}/${enc(w.id)}/records`;
             try {
-                const [rt, rs] = await Promise.all([fetch(base + '/timers.json'), fetch(base + '/settings/main.json')]);
+                const [rt, rs] = await Promise.all([window.dvFetch(base + '/timers.json'), window.dvFetch(base + '/settings/main.json')]);
                 const tm = rt.ok ? (await rt.json()) || {} : {}, sm = rs.ok ? await rs.json() : null;
                 if (sm && sm.j) queue(jobs, w.id, 'cs', 'main', sanCs(JSON.parse(sm.j)), force);
                 Object.keys(tm).forEach(k => { const rec = tm[k]; if (rec && rec.j && !rec._del) { try { queue(jobs, w.id, 'timers', k, sanSaved(JSON.parse(rec.j)), true); } catch (e) {} } });
@@ -9553,7 +9795,7 @@ function restoreAllChecks() {
         try { if ([STORAGE_KEY_SETTINGS, TIMER_STATE_STORAGE_KEY, STORAGE_KEY_UNLIMITED, CKEY].includes(lk)) schedule(); } catch (e) {}
     };
     if (typeof saveWorkspaces === 'function') { const o = window.saveWorkspaces; window.saveWorkspaces = function () { o(); schedule(); }; }
-    document.addEventListener('DOMContentLoaded', () => {
+    window.dvReady(() => {
         if (window.__CLIENT_MODE) return;
         setTimeout(() => { mirrorActive(true).then(() => mirrorOthers(false)); }, 2500);
     });
@@ -9901,7 +10143,7 @@ function restoreAllChecks() {
     // ---------- Запуск ----------
     // клиент сканирует QR в той же вкладке: адрес меняется только после «#», страница сама не перезагрузится
     window.addEventListener('hashchange', () => { if (/^#(client=|staff$)/.test(location.hash)) location.reload(); });
-    document.addEventListener('DOMContentLoaded', () => {
+    window.dvReady(() => {
         build();
         if (!CONN) { render(); return; }
         if (SESS && Date.now() >= sessEnd()) { checkSession(); render(); return; }   // сеанс уже закончился
